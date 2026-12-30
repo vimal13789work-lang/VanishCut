@@ -239,6 +239,12 @@ export function sanitizeEditorState(
   next.filters.exposure = clamp(next.filters.exposure ?? 0, -50, 50);
   next.filters.fade = clamp(next.filters.fade ?? 0, 0, 50);
   next.filters.sharpen = clamp(next.filters.sharpen ?? 0, 0, 100);
+  if (next.filters.lift !== undefined) next.filters.lift = clamp(next.filters.lift, -30, 30);
+  if (next.filters.gamma !== undefined) next.filters.gamma = clamp(next.filters.gamma, -30, 30);
+  if (next.filters.gain !== undefined) next.filters.gain = clamp(next.filters.gain, -30, 30);
+  if (next.filters.curveMidBoost !== undefined) next.filters.curveMidBoost = clamp(next.filters.curveMidBoost, -30, 30);
+  if (next.filters.hslSatShift !== undefined) next.filters.hslSatShift = clamp(next.filters.hslSatShift, -50, 50);
+  if (next.filters.hdrRollOff !== undefined) next.filters.hdrRollOff = clamp(next.filters.hdrRollOff, 0, 100);
 
   next.effects.vignette = clamp(next.effects.vignette, 0, 100);
   next.effects.filmGrain = clamp(next.effects.filmGrain, 0, 100);
@@ -247,6 +253,13 @@ export function sanitizeEditorState(
   next.effects.halftone = clamp(next.effects.halftone ?? 0, 0, 100);
   next.effects.lightLeak = clamp(next.effects.lightLeak ?? 0, 0, 100);
   next.effects.cameraShake = clamp(next.effects.cameraShake ?? 0, 0, 100);
+  if (next.effects.motionTrails !== undefined) next.effects.motionTrails = clamp(next.effects.motionTrails, 0, 80);
+  if (next.effects.glitchBlocks !== undefined) next.effects.glitchBlocks = clamp(next.effects.glitchBlocks, 0, 100);
+  if (next.effects.speedLines !== undefined) next.effects.speedLines = clamp(next.effects.speedLines, 0, 100);
+  if (next.effects.raindrops !== undefined) next.effects.raindrops = clamp(next.effects.raindrops, 0, 100);
+  if (next.effects.bokehParticles !== undefined) next.effects.bokehParticles = clamp(next.effects.bokehParticles, 0, 100);
+  if (next.effects.fisheye !== undefined) next.effects.fisheye = clamp(next.effects.fisheye, 0, 100);
+  if (next.effects.tiltShift !== undefined) next.effects.tiltShift = clamp(next.effects.tiltShift, 0, 100);
 
   next.background.blurAmount = clamp(next.background.blurAmount, 0, 60);
 
@@ -263,6 +276,18 @@ export function sanitizeEditorState(
   next.audio.fadeInDuration = clamp(next.audio.fadeInDuration, 0, Math.min(5, safeDur / 2));
   next.audio.fadeOutDuration = clamp(next.audio.fadeOutDuration, 0, Math.min(5, safeDur / 2));
   next.audio.pan = clamp(next.audio.pan ?? 0, -1, 1);
+  if (next.audio.noiseGateThreshold !== undefined) {
+    next.audio.noiseGateThreshold = clamp(next.audio.noiseGateThreshold, 0, 100);
+  }
+  if (next.audio.pitchSemitones !== undefined) {
+    next.audio.pitchSemitones = clamp(next.audio.pitchSemitones, -12, 12);
+  }
+  if (next.audio.targetBpm !== undefined) {
+    next.audio.targetBpm = clamp(next.audio.targetBpm, 60, 180);
+  }
+  if (next.exportConfig.targetSizeMb !== undefined) {
+    next.exportConfig.targetSizeMb = clamp(next.exportConfig.targetSizeMb, 1, 500);
+  }
 
   next.zones = next.zones.map((z) => {
     const start = clamp(z.startTime, 0, Math.max(0, safeDur - 0.1));
@@ -802,6 +827,8 @@ export function buildRandomOperationSequence(
         saturation: 90 + Math.round(rng() * 45),
         vibrance: Math.round(rng() * 24) - 4,
         fade: Math.round(rng() * 16),
+        curveMidBoost: Math.round(rng() * 14) - 4,
+        hdrRollOff: rng() > 0.5 ? 40 : 0,
       },
     });
   }
@@ -815,6 +842,8 @@ export function buildRandomOperationSequence(
         bloom: rng() > 0.55 ? 8 + Math.round(rng() * 8) : 0,
         chromaticAberration: rng() > 0.65 ? 3 + Math.round(rng() * 4) : 0,
         lightLeak: rng() > 0.6 ? 20 + Math.round(rng() * 30) : 0,
+        motionTrails: rng() > 0.78 ? 22 : 0,
+        glitchBlocks: rng() > 0.85 ? 25 : 0,
         letterboxBars: rng() > 0.7,
         kenBurns: pick(['none', 'zoom_in', 'zoom_out'] as const),
       },
@@ -843,6 +872,8 @@ export function buildRandomOperationSequence(
         fadeInDuration: Number((0.4 + rng() * 1.1).toFixed(1)),
         fadeOutDuration: Number((0.5 + rng() * 1.2).toFixed(1)),
         compressorEnabled: rng() > 0.4,
+        truePeakLimiter: true,
+        convolverRoom: rng() > 0.7 ? 'studio' : 'none',
       },
     });
   }

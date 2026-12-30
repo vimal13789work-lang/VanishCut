@@ -48,6 +48,15 @@ export interface WatermarkZone {
   stickerEmoji?: string;
   // Dynamic Watermark Keyframe Motion (for moving/jumping watermarks)
   keyframes?: KeyframePosition[];
+  isLocked?: boolean;
+  soloPreview?: boolean;
+  skinGuard?: boolean;
+  defringe?: number; // 0 to 100 edge halo de-fringing
+  radialFeather?: boolean;
+  alphaInversion?: number; // 0 to 0.9 translucent logo un-blending
+  temporalRepair?: boolean;
+  resolutionAdaptive?: boolean;
+  stationClass?: string;
   // Timeline activation
   startTime: number; // in seconds
   endTime: number; // in seconds
@@ -80,6 +89,7 @@ export interface TextOverlayItem {
   glowBlur?: number;
   shadowColor?: string;
   shadowBlur?: number;
+  shadowPreset?: 'none' | 'soft' | 'hard' | 'neon';
   backgroundColor?: string;
   backgroundRadius?: number;
   animation?: TextAnimationType;
@@ -89,6 +99,7 @@ export interface TextOverlayItem {
   gradientColor?: string;
   caseTransform?: 'none' | 'upper' | 'lower';
   curvedRadius?: number;
+  richColors?: boolean;
   startTime: number;
   endTime: number;
   isActive: boolean;
@@ -112,6 +123,15 @@ export interface SubtitleStyle {
   backgroundColor: string;
   position: 'bottom' | 'top' | 'middle';
   stylePreset: 'mrbeast' | 'karaoke' | 'cinema' | 'clean';
+  wordByWord?: boolean;
+  autoWrapChars?: number;
+  speakerColors?: boolean;
+  progressBar?: boolean;
+  emojiDecorate?: boolean;
+  richColors?: boolean;
+  shadowPreset?: 'none' | 'soft' | 'hard' | 'neon';
+  profanityMask?: boolean;
+  keywordEmphasis?: boolean;
 }
 
 export interface StickerOverlayItem {
@@ -192,6 +212,17 @@ export interface VideoFilters {
   sharpen?: number; // 0 to 100
   lutName?: string;
   lutIntensity?: number; // 0 to 100
+  lift?: number; // -30 to +30 shadow wheel offset
+  gamma?: number; // -30 to +30 midtone wheel offset
+  gain?: number; // -30 to +30 highlight wheel offset
+  splitToneShadowHue?: number; // 0..360
+  splitToneHighlightHue?: number; // 0..360
+  splitToneBalance?: number; // 0..100
+  hslTargetHue?: number; // 0..360 selective hue key
+  hslSatShift?: number; // -50..+50
+  curveMidBoost?: number; // -30..+30 Bezier S-curve
+  hdrRollOff?: number; // 0..100 highlight roll-off compression
+  falseColorAssist?: boolean;
 }
 
 export interface VisualEffects {
@@ -211,6 +242,16 @@ export interface VisualEffects {
   cameraShake?: number; // 0 to 100
   kenBurns?: 'none' | 'zoom_in' | 'zoom_out' | 'pan_right';
   letterboxBars?: boolean;
+  motionTrails?: number; // 0 to 80 echo motion blur
+  ghostStrobe?: boolean;
+  glitchBlocks?: number; // 0 to 100 datamosh blocks
+  speedLines?: number; // 0 to 100 radial anime speed lines
+  raindrops?: number; // 0 to 100 lens condensation
+  bokehParticles?: number; // 0 to 100 bokeh orb emitter
+  fisheye?: number; // 0 to 100 wide-angle barrel curve
+  tiltShift?: number; // 0 to 100 miniature blur band
+  duotone?: boolean;
+  posterize12fps?: boolean;
 }
 
 export interface AudioSettings {
@@ -222,9 +263,16 @@ export interface AudioSettings {
   bgMusicType: 'none' | 'lofi_chill' | 'synthwave_beat' | 'ambient_space';
   bgMusicVolume: number; // 0 to 1
   reverbMix?: number; // 0 to 1
+  convolverRoom?: 'none' | 'studio' | 'hall';
   pan?: number; // -1 to 1
   compressorEnabled?: boolean;
+  truePeakLimiter?: boolean; // -1 dBTP brickwall ceiling
+  noiseGateThreshold?: number; // 0 to 100 spectral de-hisser
+  pitchSemitones?: number; // -12 to +12
+  preservePitchTimeStretch?: boolean;
+  targetBpm?: number; // 60 to 180 for tempo sync
   autoDucking?: boolean;
+  volumeKeyframes?: Array<{ time: number; gain: number }>;
 }
 
 export interface VideoSettings {
@@ -236,6 +284,8 @@ export interface VideoSettings {
   rotation: number; // continuous or 0, 90, 180, 270
   flipHorizontal: boolean;
   flipVertical: boolean;
+  speedRampCurve?: Array<{ time: number; rate: number }>;
+  crossDissolveSec?: number;
 }
 
 export interface ExportConfig {
@@ -246,6 +296,7 @@ export interface ExportConfig {
   fps: 24 | 30 | 60;
   gifFps: 10 | 15 | 20;
   removeAudio: boolean;
+  targetSizeMb?: number;
 }
 
 export interface VideoMetadata {
@@ -382,6 +433,14 @@ export interface VideoLayerItem {
   chromaKeyEnabled?: boolean;
   chromaKeyColor?: string;
   chromaKeyTolerance?: number;
+  featherPx?: number;
+  lumaMatte?: boolean;
+  perspectiveTiltX?: number; // -20 to 20
+  perspectiveTiltY?: number; // -20 to 20
+  keyframes?: KeyframePosition[];
+  groupId?: string;
+  isAdjustmentLayer?: boolean;
+  isFreezeFrame?: boolean;
 }
 
 export interface AudioLayerItem {
@@ -417,6 +476,17 @@ export interface AudioLayerItem {
 export type CanvasGridType = 'none' | 'thirds' | 'golden' | 'crosshair';
 export type SafeZonePlatform = 'none' | 'tiktok' | 'reels' | 'shorts' | 'broadcast';
 
+export interface ExportHistoryEntry {
+  id: string;
+  filename: string;
+  timestamp: number;
+  sizeBytes?: number;
+  format: ExportConfig['format'];
+  aspectRatio: AspectRatioOption;
+  seed?: number;
+  genomeId?: string;
+}
+
 export interface StudioPreferences {
   accentColor: 'indigo' | 'cyan' | 'emerald' | 'rose' | 'amber';
   uiDensity: 'comfortable' | 'compact';
@@ -432,5 +502,13 @@ export interface StudioPreferences {
   previewProxyScale: 1 | 0.5;
   batterySaver: boolean;
   autosaveEnabled: boolean;
+  autoProxyFallback?: boolean;
+  hideMasksOnPlay?: boolean;
+  wakeLockOnExport?: boolean;
+  leftHandedThumbDock?: boolean;
+  gestureCoachSeen?: boolean;
+  tasteWeights?: Record<string, number>;
+  lastSessionTab?: string;
+  lastPlayheadSec?: number;
 }
 

@@ -35,6 +35,9 @@ import {
   Shield,
   ClipboardCopy,
   Check,
+  Lock,
+  Unlock,
+  Compass,
 } from 'lucide-react';
 
 interface VideoCanvasProps {
@@ -90,6 +93,10 @@ interface VideoCanvasProps {
   videoHeight?: number;
   videoDuration?: number;
   videoSizeBytes?: number;
+  isPlaying?: boolean;
+  hideMasksOnPlay?: boolean;
+  gestureCoachSeen?: boolean;
+  onDismissGestureCoach?: () => void;
 }
 
 type DragAction =
@@ -178,6 +185,10 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
   videoHeight = 720,
   videoDuration = 10,
   videoSizeBytes,
+  isPlaying = false,
+  hideMasksOnPlay = false,
+  gestureCoachSeen = true,
+  onDismissGestureCoach,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -185,12 +196,15 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
   const dragActionRef = useRef<DragAction>(null);
   const longPressTimerRef = useRef<number | null>(null);
   const lastTapRef = useRef<{ time: number; side: 'left' | 'right' } | null>(null);
+  const pinchRef = useRef<{ dist: number; angle: number; baseZoom: number; baseRot: number } | null>(null);
+  const lastSnapRef = useRef<boolean>(false);
 
   const [containerSize, setContainerSize] = useState({ width: 640, height: 360 });
   const [canvasZoom, setCanvasZoom] = useState(1);
   const [snapGuides, setSnapGuides] = useState<{ v: boolean; h: boolean }>({ v: false, h: false });
   const [seekFeedback, setSeekFeedback] = useState<string | null>(null);
   const [copiedFrame, setCopiedFrame] = useState(false);
+  const [showThumbScrub, setShowThumbScrub] = useState(false);
 
   const loadedImagesRef = useRef<Map<string, HTMLImageElement>>(new Map());
 
@@ -321,7 +335,10 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
     startH: number = 10,
     handle: string = ''
   ) => {
-    if (targetKind === 'zone') onSelectZone(itemId);
+    if (targetKind === 'zone') {
+      onSelectZone(itemId);
+      if (zones.find((z) => z.id === itemId)?.isLocked) return;
+    }
     if (targetKind === 'pip' && onSelectVideoLayer) onSelectVideoLayer(itemId);
     if (targetKind === 'text' && onSelectText) onSelectText(itemId);
     if (targetKind === 'sticker' && onSelectSticker) onSelectSticker(itemId);
@@ -370,6 +387,13 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
         snapH = true;
       }
       setSnapGuides({ v: snapV, h: snapH });
+      const nowSnapped = snapV || snapH;
+      if (nowSnapped && !lastSnapRef.current) {
+        try {
+          navigator.vibrate?.(10);
+        } catch {}
+      }
+      lastSnapRef.current = nowSnapped;
 
       const x = Math.round(finalX * 10) / 10;
       const y = Math.round(finalY * 10) / 10;
@@ -460,6 +484,8 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
 
   const handlePointerEnd = useCallback(() => {
     dragActionRef.current = null;
+    pinchRef.current = null;
+    lastSnapRef.current = false;
     setSnapGuides({ v: false, h: false });
     if (longPressTimerRef.current) {
       clearTimeout(longPressTimerRef.current);
@@ -472,6 +498,29 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
     const onMouseUp = () => handlePointerEnd();
 
     const onTouchMove = (e: TouchEvent) => {
+      if (e.touches.length === 2 && pinchRef.current) {
+        e.preventDefault();
+        const t0 = e.touches[0];
+        const t1 = e.touches[1];
+        const dist = Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY);
+        const angle = (Math.atan2(t1.clientY - t0.clientY, t1.clientX - t0.clientX) * 180) / Math.PI;
+        const scale = dist / Math.max(20, pinchRef.current.dist);
+        setCanvasZoom(Number(Math.max(1, Math.min(2.5, pinchRef.current.baseZoom * scale)).toFixed(2)));
+
+        const dAngle = Math.round(angle - pinchRef.current.angle);
+        if (Math.abs(dAngle) > 3) {
+          if (selectedStickerId && onUpdateSticker) {
+            onUpdateSticker(selectedStickerId, {
+              rotation: Math.max(-180, Math.min(180, pinchRef.current.baseRot + dAngle)),
+            });
+          } else if (selectedVideoLayerId && onUpdateVideoLayer) {
+            onUpdateVideoLayer(selectedVideoLayerId, {
+              rotation: Math.max(-180, Math.min(180, pinchRef.current.baseRot + dAngle)),
+            });
+          }
+        }
+        return;
+      }
       if (e.touches.length > 0 && dragActionRef.current) {
         e.preventDefault();
         handlePointerMove(e.touches[0].clientX, e.touches[0].clientY);
@@ -490,7 +539,14 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
       window.removeEventListener('touchmove', onTouchMove);
       window.removeEventListener('touchend', onTouchEnd);
     };
-  }, [handlePointerMove, handlePointerEnd]);
+  }, [
+    handlePointerMove,
+    handlePointerEnd,
+    selectedStickerId,
+    selectedVideoLayerId,
+    onUpdateSticker,
+    onUpdateVideoLayer,
+  ]);
 
   const handleContextMenu = (e: React.MouseEvent) => {
     e.preventDefault();
@@ -515,6 +571,18 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
 
   const handleCanvasTouchStart = (e: React.TouchEvent) => {
     if (!containerRef.current || !e.touches[0]) return;
+    if (e.touches.length === 2) {
+      const t0 = e.touches[0];
+      const t1 = e.touches[1];
+      const dist = Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY);
+      const angle = (Math.atan2(t1.clientY - t0.clientY, t1.clientX - t0.clientX) * 180) / Math.PI;
+      const activeRot =
+        (selectedStickerId && stickers.find((s) => s.id === selectedStickerId)?.rotation) ||
+        (selectedVideoLayerId && videoLayers.find((v) => v.id === selectedVideoLayerId)?.rotation) ||
+        0;
+      pinchRef.current = { dist, angle, baseZoom: canvasZoom, baseRot: activeRot };
+      return;
+    }
     const touch = e.touches[0];
     const rect = containerRef.current.getBoundingClientRect();
     const relX = touch.clientX - rect.left;
@@ -680,6 +748,19 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
           onClick={(e) => e.stopPropagation()}
           className="pointer-events-auto flex items-center gap-1 bg-neutral-900/80 backdrop-blur-md border border-neutral-700/80 p-1 rounded-xl shadow-lg"
         >
+          {onSeek && (
+            <button
+              onClick={() => setShowThumbScrub((v) => !v)}
+              className={`p-1.5 rounded-lg transition-colors ${
+                showThumbScrub
+                  ? 'bg-indigo-600 text-white'
+                  : 'text-neutral-300 hover:text-white hover:bg-neutral-800'
+              }`}
+              title="Toggle Floating Thumb Scrubbing Wheel"
+            >
+              <Compass className="w-3.5 h-3.5" />
+            </button>
+          )}
           <button
             onClick={() => setCanvasZoom((z) => Math.max(1, Number((z - 0.25).toFixed(2))))}
             disabled={canvasZoom <= 1}
@@ -1093,11 +1174,15 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
                   width: `${boxW}px`,
                   height: `${boxH}px`,
                 }}
-                className={`absolute group cursor-move transition-shadow touch-none ${
-                  isSelected
-                    ? 'ring-2 ring-indigo-500 shadow-xl shadow-indigo-950/50 z-20'
+                className={`absolute group ${
+                  zone.isLocked ? 'cursor-not-allowed' : 'cursor-move'
+                } transition-opacity touch-none ${
+                  isPlaying && hideMasksOnPlay
+                    ? 'opacity-0 pointer-events-none'
+                    : isSelected
+                    ? 'ring-2 ring-indigo-500 shadow-xl shadow-indigo-950/50 z-20 opacity-100'
                     : 'ring-1 ring-white/40 hover:ring-white/80 z-10'
-                } ${!isVisibleNow ? 'opacity-40' : 'opacity-100'}`}
+                } ${!isVisibleNow && !(isPlaying && hideMasksOnPlay) ? 'opacity-40' : ''}`}
               >
                 {isSelected ? (
                   <div
@@ -1153,6 +1238,16 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
                       <Square className="w-3.5 h-3.5" />
                     </button>
 
+                    <button
+                      onClick={() => onUpdateZone(zone.id, { isLocked: !zone.isLocked })}
+                      className={`p-1 rounded transition-colors ${
+                        zone.isLocked ? 'bg-amber-600 text-white' : 'text-neutral-400 hover:text-white hover:bg-neutral-800'
+                      }`}
+                      title={zone.isLocked ? 'Unlock Position' : 'Lock Position'}
+                    >
+                      {zone.isLocked ? <Lock className="w-3.5 h-3.5" /> : <Unlock className="w-3.5 h-3.5" />}
+                    </button>
+
                     {onDuplicateZone && (
                       <button
                         onClick={() => onDuplicateZone(zone.id)}
@@ -1173,11 +1268,12 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
                   </div>
                 ) : (
                   <div className="absolute -top-6 left-0 flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-bold bg-neutral-900/90 text-neutral-300 border border-neutral-700/80 shadow pointer-events-none">
+                    {zone.isLocked && <Lock className="w-2.5 h-2.5 text-amber-400" />}
                     <span>{zone.name || zone.type.toUpperCase()}</span>
                   </div>
                 )}
 
-                {isSelected && (
+                {isSelected && !zone.isLocked && (
                   <>
                     {(['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'] as const).map((h) => {
                       const posClasses: Record<string, string> = {
@@ -1214,9 +1310,45 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
           })}
       </div>
 
+      {/* Floating Thumb Scrubbing Wheel (when toggled) */}
+      {showThumbScrub && onSeek && (
+        <div
+          onClick={(e) => e.stopPropagation()}
+          className="absolute right-3 bottom-10 z-35 bg-neutral-900/90 backdrop-blur-md border border-indigo-500/40 rounded-2xl p-2.5 flex items-center gap-2.5 shadow-2xl"
+        >
+          <span className="text-[10px] font-mono tabular-nums text-indigo-300 font-bold">
+            {formatDurationSecs(currentTime)}
+          </span>
+          <input
+            type="range"
+            min={0}
+            max={Math.max(0.5, videoDuration)}
+            step={0.05}
+            value={currentTime}
+            onChange={(e) => onSeek(Number(e.target.value))}
+            className="w-36 accent-indigo-500 cursor-pointer min-h-[28px]"
+            aria-label="Thumb Scrub Wheel"
+          />
+        </div>
+      )}
+
+      {/* Dismissible First-Run Gesture Coaching Hint */}
+      {!gestureCoachSeen && onDismissGestureCoach && (
+        <div
+          onClick={(e) => {
+            e.stopPropagation();
+            onDismissGestureCoach();
+          }}
+          className="absolute bottom-8 left-1/2 -translate-x-1/2 z-30 bg-neutral-900/90 border border-neutral-700 rounded-lg px-3 py-1 text-[11px] text-neutral-300 flex items-center gap-2 cursor-pointer"
+        >
+          <span>Tip: Double-tap sides to seek · Pinch to resize boxes · Long-press canvas for menu</span>
+          <span className="text-indigo-400 font-semibold">Got it</span>
+        </div>
+      )}
+
       {/* Bottom Tech Ticker (Zero-Pill Discipline) */}
       <div className="absolute bottom-2 inset-x-0 flex items-center justify-center pointer-events-none z-20">
-        <div className="text-[11px] font-mono tracking-tight text-neutral-400 select-none flex items-center gap-2 drop-shadow-sm">
+        <div className="text-[11px] font-mono tabular-nums tracking-tight text-neutral-400 select-none flex items-center gap-2 drop-shadow-sm">
           <span>{videoWidth}×{videoHeight}</span>
           <span className="text-neutral-600">·</span>
           <span>30 FPS</span>

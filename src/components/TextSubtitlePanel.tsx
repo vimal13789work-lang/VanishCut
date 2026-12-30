@@ -1,5 +1,12 @@
 import React, { useRef, useState } from 'react';
 import { SubtitleCue, SubtitleStyle, TextAnimationType, TextOverlayItem } from '../types/editor';
+import { chunkSubtitleCues } from '../utils/advancedVideoAlgorithms';
+import {
+  autoPunctuateAndCapitalize,
+  detectAndStripFillerWords,
+  flagFastReadingSubtitles,
+  generateAutoHookTitle,
+} from '../utils/autoUxEngine';
 import { parseSubtitleContent } from '../utils/projectPersistence';
 import {
   Type,
@@ -11,6 +18,7 @@ import {
   Upload,
   Eye,
   EyeOff,
+  Mic,
 } from 'lucide-react';
 
 interface TextSubtitlePanelProps {
@@ -24,6 +32,7 @@ interface TextSubtitlePanelProps {
   onChangeSubtitles: (cues: SubtitleCue[]) => void;
   subtitleStyle: SubtitleStyle;
   onChangeSubtitleStyle: (style: SubtitleStyle) => void;
+  onQuickAddHeadline?: (headline: string) => void;
   currentTime: number;
   duration: number;
 }
@@ -60,13 +69,64 @@ export const TextSubtitlePanel: React.FC<TextSubtitlePanelProps> = ({
   onChangeSubtitles,
   subtitleStyle,
   onChangeSubtitleStyle,
+  onQuickAddHeadline,
   currentTime,
   duration,
 }) => {
   const [subTab, setSubTab] = useState<'text' | 'subtitles'>('text');
   const [tapCaption, setTapCaption] = useState('');
+  const [dictating, setDictating] = useState(false);
+  const [dictateNote, setDictateNote] = useState<string | null>(null);
   const srtInputRef = useRef<HTMLInputElement>(null);
   const selectedText = texts.find((t) => t.id === selectedTextId);
+
+  const handleVoiceDictation = () => {
+    const win = window as unknown as {
+      SpeechRecognition?: new () => {
+        lang: string;
+        interimResults: boolean;
+        onresult: ((ev: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
+        onerror: (() => void) | null;
+        onend: (() => void) | null;
+        start: () => void;
+      };
+      webkitSpeechRecognition?: new () => {
+        lang: string;
+        interimResults: boolean;
+        onresult: ((ev: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
+        onerror: (() => void) | null;
+        onend: (() => void) | null;
+        start: () => void;
+      };
+    };
+    const SR = win.SpeechRecognition || win.webkitSpeechRecognition;
+    if (!SR) {
+      setDictateNote('Browser speech API unavailable — use Tap-to-Sync below.');
+      setTimeout(() => setDictateNote(null), 2600);
+      return;
+    }
+    try {
+      const recog = new SR();
+      recog.lang = 'en-US';
+      recog.interimResults = false;
+      setDictating(true);
+      recog.onresult = (ev) => {
+        const transcript = ev.results?.[0]?.[0]?.transcript?.trim();
+        if (transcript) {
+          handleAddSubtitleCue(transcript);
+        }
+      };
+      recog.onerror = () => {
+        setDictating(false);
+        setDictateNote('Mic dictation unavailable or denied.');
+        setTimeout(() => setDictateNote(null), 2200);
+      };
+      recog.onend = () => setDictating(false);
+      recog.start();
+    } catch {
+      setDictating(false);
+    }
+  };
 
   const handleAddSubtitleCue = (customText?: string) => {
     const newCue: SubtitleCue = {
@@ -360,6 +420,56 @@ export const TextSubtitlePanel: React.FC<TextSubtitlePanelProps> = ({
                   ))}
                 </div>
               </div>
+
+              {/* Curved Text Arc, Drop Shadow Preset & Rich Word Coloring */}
+              <div className="pt-2 border-t border-neutral-800/70 space-y-2 text-xs">
+                <div>
+                  <div className="flex justify-between mb-1">
+                    <span className="text-neutral-400">Curved Arc Path Radius</span>
+                    <span className="font-mono-numbers text-neutral-200">
+                      {selectedText.curvedRadius ? `${selectedText.curvedRadius}px` : 'Straight'}
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min="0"
+                    max="280"
+                    step="20"
+                    value={selectedText.curvedRadius || 0}
+                    onChange={(e) => onUpdateText(selectedText.id, { curvedRadius: Number(e.target.value) })}
+                    className="w-full accent-indigo-500"
+                  />
+                </div>
+
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-neutral-400">Shadow Style</span>
+                  <div className="flex gap-1">
+                    {(['none', 'soft', 'hard', 'neon'] as const).map((sp) => (
+                      <button
+                        key={sp}
+                        onClick={() => onUpdateText(selectedText.id, { shadowPreset: sp })}
+                        className={`px-2 py-0.5 rounded text-[10px] font-semibold capitalize border ${
+                          (selectedText.shadowPreset || 'none') === sp
+                            ? 'bg-indigo-600 text-white border-indigo-400'
+                            : 'bg-neutral-950 text-neutral-400 border-neutral-800'
+                        }`}
+                      >
+                        {sp}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <label className="flex items-center justify-between cursor-pointer text-[11px] text-neutral-300">
+                  <span>Rich Multi-Word Accent Colors</span>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(selectedText.richColors)}
+                    onChange={(e) => onUpdateText(selectedText.id, { richColors: e.target.checked })}
+                    className="w-3.5 h-3.5 accent-amber-500"
+                  />
+                </label>
+              </div>
             </div>
           ) : null}
         </div>
@@ -439,6 +549,41 @@ export const TextSubtitlePanel: React.FC<TextSubtitlePanelProps> = ({
                 />
               </div>
             </div>
+
+            <div className="grid grid-cols-2 gap-1.5 pt-1 text-[11px]">
+              {(
+                [
+                  { key: 'wordByWord', label: 'Word-by-Word Pop' },
+                  { key: 'emojiDecorate', label: 'Auto Keyword Emoji' },
+                  { key: 'speakerColors', label: 'Speaker Colors' },
+                  { key: 'progressBar', label: 'Progress Fill Bar' },
+                  { key: 'keywordEmphasis', label: 'Emphasis Pop Scale' },
+                  { key: 'profanityMask', label: 'Auto Profanity Mask' },
+                ] as const
+              ).map((opt) => (
+                <label
+                  key={opt.key}
+                  className="flex items-center justify-between px-2 py-1 rounded bg-neutral-950 border border-neutral-800 cursor-pointer text-neutral-300"
+                >
+                  <span className="truncate">{opt.label}</span>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(subtitleStyle[opt.key])}
+                    onChange={(e) => onChangeSubtitleStyle({ ...subtitleStyle, [opt.key]: e.target.checked })}
+                    className="w-3.5 h-3.5 accent-amber-500 shrink-0"
+                  />
+                </label>
+              ))}
+              <label className="flex items-center justify-between px-2 py-1 rounded bg-neutral-950 border border-neutral-800 cursor-pointer text-neutral-300 col-span-2">
+                <span>Smart 2-Line Caption Wrap (22 chars)</span>
+                <input
+                  type="checkbox"
+                  checked={Boolean(subtitleStyle.autoWrapChars && subtitleStyle.autoWrapChars > 0)}
+                  onChange={(e) => onChangeSubtitleStyle({ ...subtitleStyle, autoWrapChars: e.target.checked ? 22 : 0 })}
+                  className="w-3.5 h-3.5 accent-amber-500 shrink-0"
+                />
+              </label>
+            </div>
           </div>
 
           {/* Tap-to-Sync Fast Caption Entry */}
@@ -467,7 +612,7 @@ export const TextSubtitlePanel: React.FC<TextSubtitlePanelProps> = ({
             </button>
           </form>
 
-          {/* Import / Export / Batch Timing Offset */}
+          {/* Import / Export / Dictation / Punchy Chunk */}
           <div className="flex items-center gap-1.5 flex-wrap">
             <button
               onClick={() => handleAddSubtitleCue()}
@@ -475,6 +620,26 @@ export const TextSubtitlePanel: React.FC<TextSubtitlePanelProps> = ({
             >
               <Plus className="w-3.5 h-3.5" />
               + Cue
+            </button>
+            <button
+              onClick={handleVoiceDictation}
+              className={`py-2 px-2.5 border text-xs font-semibold rounded-xl flex items-center gap-1 ${
+                dictating
+                  ? 'bg-rose-600 border-rose-400 text-white'
+                  : 'bg-neutral-900 hover:bg-neutral-800 border-neutral-800 text-rose-300'
+              }`}
+              title="Voice dictation via Web Speech API"
+            >
+              <Mic className="w-3.5 h-3.5" />
+              {dictating ? 'Listening...' : 'Dictate'}
+            </button>
+            <button
+              onClick={() => onChangeSubtitles(chunkSubtitleCues(subtitles, 3))}
+              disabled={subtitles.length === 0}
+              className="py-2 px-2.5 bg-neutral-900 hover:bg-neutral-800 border border-neutral-800 text-indigo-300 text-xs font-semibold rounded-xl disabled:opacity-40"
+              title="Split long lines into crisp 3-word captions"
+            >
+              3-Word Chunk
             </button>
             <button
               onClick={() => srtInputRef.current?.click()}
@@ -495,22 +660,66 @@ export const TextSubtitlePanel: React.FC<TextSubtitlePanelProps> = ({
             </button>
           </div>
 
+          {dictateNote && (
+            <p className="text-[11px] text-amber-300">{dictateNote}</p>
+          )}
+
           {subtitles.length > 0 && (
-            <div className="flex items-center justify-between text-[11px] bg-neutral-950 border border-neutral-800 rounded-lg px-2.5 py-1.5">
-              <span className="text-neutral-400">Batch Shift All Cues:</span>
-              <div className="flex gap-1">
+            <div className="flex flex-col gap-1.5 text-[11px] bg-neutral-950 border border-neutral-800 rounded-lg px-2.5 py-2">
+              <div className="flex items-center justify-between gap-2">
                 <button
-                  onClick={() => handleShiftSubtitles(-0.5)}
-                  className="px-2 py-0.5 bg-neutral-800 hover:bg-neutral-700 rounded text-white font-mono"
+                  onClick={() => {
+                    const { cleaned } = detectAndStripFillerWords(subtitles);
+                    onChangeSubtitles(
+                      cleaned.map((c) => ({ ...c, text: autoPunctuateAndCapitalize(c.text) }))
+                    );
+                    setDictateNote('Cleaned fillers & auto-capitalized cues.');
+                    setTimeout(() => setDictateNote(null), 2000);
+                  }}
+                  className="px-2 py-1 rounded bg-neutral-900 hover:bg-neutral-800 border border-neutral-700 text-emerald-300 font-semibold"
                 >
-                  -0.5s
+                  Clean Fillers & Case
                 </button>
-                <button
-                  onClick={() => handleShiftSubtitles(0.5)}
-                  className="px-2 py-0.5 bg-neutral-800 hover:bg-neutral-700 rounded text-white font-mono"
-                >
-                  +0.5s
-                </button>
+                {onQuickAddHeadline && (
+                  <button
+                    onClick={() => {
+                      const title = generateAutoHookTitle(subtitles);
+                      onQuickAddHeadline(title);
+                      setDictateNote(`Added hook headline: "${title}"`);
+                      setTimeout(() => setDictateNote(null), 2000);
+                    }}
+                    className="px-2 py-1 rounded bg-neutral-900 hover:bg-neutral-800 border border-neutral-700 text-indigo-300 font-semibold"
+                  >
+                    Auto Hook Title
+                  </button>
+                )}
+              </div>
+
+              {(() => {
+                const fastCueIds = flagFastReadingSubtitles(subtitles);
+                return fastCueIds.length > 0 ? (
+                  <div className="text-[11px] text-amber-300 font-mono tabular-nums">
+                    Reading speed notice: {fastCueIds.length} cue(s) exceed 20 chars/sec.
+                  </div>
+                ) : null;
+              })()}
+
+              <div className="flex items-center justify-between pt-1 border-t border-neutral-800/80">
+                <span className="text-neutral-400">Batch Shift All Cues:</span>
+                <div className="flex gap-1">
+                  <button
+                    onClick={() => handleShiftSubtitles(-0.5)}
+                    className="px-2 py-0.5 bg-neutral-800 hover:bg-neutral-700 rounded text-white font-mono"
+                  >
+                    -0.5s
+                  </button>
+                  <button
+                    onClick={() => handleShiftSubtitles(0.5)}
+                    className="px-2 py-0.5 bg-neutral-800 hover:bg-neutral-700 rounded text-white font-mono"
+                  >
+                    +0.5s
+                  </button>
+                </div>
               </div>
             </div>
           )}

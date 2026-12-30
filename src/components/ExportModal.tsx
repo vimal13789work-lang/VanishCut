@@ -1,5 +1,9 @@
 import React, { useState } from 'react';
-import { ExportConfig, ExportProgress, TimelineMarker } from '../types/editor';
+import { AspectRatioOption, ExportConfig, ExportProgress, SubtitleCue, TimelineMarker } from '../types/editor';
+import {
+  buildExportPreflightWarnings,
+  generateCreatorSidecarText,
+} from '../utils/autoUxEngine';
 import { formatMarkersToChapters } from '../utils/projectPersistence';
 import {
   Download,
@@ -28,6 +32,13 @@ interface ExportModalProps {
   onCaptureSnapshot?: () => void;
   clipDuration?: number;
   markers?: TimelineMarker[];
+  aspectRatio?: AspectRatioOption;
+  subtitles?: SubtitleCue[];
+  projectName?: string;
+  activeZoneCount?: number;
+  volumeGain?: number;
+  audioMuted?: boolean;
+  wakeLockActive?: boolean;
 }
 
 export const ExportModal: React.FC<ExportModalProps> = ({
@@ -41,6 +52,13 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   onCaptureSnapshot,
   clipDuration = 10,
   markers = [],
+  aspectRatio = '16:9',
+  subtitles = [],
+  projectName = 'Studio Master',
+  activeZoneCount = 0,
+  volumeGain = 1,
+  audioMuted = false,
+  wakeLockActive = false,
 }) => {
   const [copiedChapters, setCopiedChapters] = useState(false);
 
@@ -87,6 +105,44 @@ export const ExportModal: React.FC<ExportModalProps> = ({
 
   const isGifOutput = progress.downloadFilename?.toLowerCase().endsWith('.gif');
 
+  const preflightWarnings = buildExportPreflightWarnings(
+    {
+      volume: volumeGain,
+      isMuted: audioMuted,
+      fadeInDuration: 0,
+      fadeOutDuration: 0,
+      eqPreset: 'flat',
+      bgMusicType: 'none',
+      bgMusicVolume: 0,
+    },
+    activeZoneCount > 0 ? [] : [],
+    clipDuration,
+    config,
+    {
+      enabled: aspectRatio !== 'original',
+      aspectRatio,
+      x: 0,
+      y: 0,
+      width: 100,
+      height: 100,
+    }
+  );
+
+  const handleDownloadSidecar = () => {
+    const content = generateCreatorSidecarText({
+      projectName,
+      subtitles,
+      markers,
+    });
+    const blob = new Blob([content], { type: 'text/plain' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${projectName.replace(/[^a-zA-Z0-9_-]+/g, '_')}_upload_notes.txt`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1500);
+  };
+
   return (
     <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-4">
       <div className="bg-neutral-900 border border-neutral-800 rounded-2xl max-w-lg w-full p-6 shadow-2xl relative text-neutral-100 max-h-[92vh] overflow-y-auto">
@@ -126,11 +182,15 @@ export const ExportModal: React.FC<ExportModalProps> = ({
               />
             </div>
 
-            <div className="flex justify-between w-full text-xs font-mono-numbers text-neutral-400 mb-6 px-1">
+            <div className="flex justify-between w-full text-xs font-mono-numbers text-neutral-400 mb-3 px-1">
               <span>{progress.progress}%</span>
               <span>{progress.currentFrame} / {progress.totalFrames} frames</span>
               <span>ETA ~{progress.etaSeconds}s</span>
             </div>
+
+            {wakeLockActive && (
+              <p className="text-[11px] text-emerald-300 mb-4">Screen Wake Lock active during export</p>
+            )}
 
             <button
               onClick={onCancelExport}
@@ -176,10 +236,36 @@ export const ExportModal: React.FC<ExportModalProps> = ({
               )}
 
               <button
+                onClick={handleDownloadSidecar}
+                className="py-2.5 px-3 rounded-xl bg-neutral-800 hover:bg-neutral-700 text-emerald-300 text-xs font-semibold"
+              >
+                Save .txt Notes
+              </button>
+
+              <button
                 onClick={onClose}
                 className="py-2.5 px-4 rounded-xl bg-neutral-800 hover:bg-neutral-700 text-neutral-200 text-xs font-medium"
               >
                 Done
+              </button>
+            </div>
+
+            <div className="w-full mt-3 pt-2.5 border-t border-neutral-800 flex items-center justify-between gap-2 text-[11px]">
+              <button
+                onClick={() => {
+                  onChangeConfig({ ...config, format: 'mp4', targetSizeMb: 8, quality: 'medium' });
+                }}
+                className="flex-1 py-1.5 px-2 rounded-lg bg-neutral-950 hover:bg-neutral-800 border border-neutral-800 text-neutral-300"
+              >
+                Re-config Under 8 MB
+              </button>
+              <button
+                onClick={() => {
+                  onChangeConfig({ ...config, format: 'gif' });
+                }}
+                className="flex-1 py-1.5 px-2 rounded-lg bg-neutral-950 hover:bg-neutral-800 border border-neutral-800 text-neutral-300"
+              >
+                Switch to GIF Loop
               </button>
             </div>
           </div>
@@ -189,6 +275,14 @@ export const ExportModal: React.FC<ExportModalProps> = ({
               <div className="bg-rose-950/40 border border-rose-800 p-3 rounded-xl flex items-center gap-2 text-rose-300 text-xs">
                 <AlertCircle className="w-4 h-4 shrink-0" />
                 <span>{progress.error}</span>
+              </div>
+            )}
+
+            {preflightWarnings.length > 0 && (
+              <div className="bg-amber-950/30 border border-amber-800/60 p-2.5 rounded-xl text-[11px] text-amber-200 space-y-1">
+                {preflightWarnings.map((w, idx) => (
+                  <div key={`pw_${idx}`}>{w.message}</div>
+                ))}
               </div>
             )}
 

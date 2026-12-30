@@ -13,6 +13,8 @@ import {
   Droplet,
   Upload,
   FlipHorizontal,
+  ArrowUp,
+  ArrowDown,
 } from 'lucide-react';
 import { AudioLayerItem, VideoLayerItem, WatermarkZone, TextOverlayItem, StickerOverlayItem } from '../types/editor';
 
@@ -21,6 +23,7 @@ interface LayerManagerPanelProps {
   onAddVideoLayer: (layer: VideoLayerItem) => void;
   onUpdateVideoLayer: (id: string, updates: Partial<VideoLayerItem>) => void;
   onDeleteVideoLayer: (id: string) => void;
+  onReorderVideoLayers?: (index: number, direction: 'up' | 'down') => void;
   audioLayers: AudioLayerItem[];
   onAddAudioLayer: (layer: AudioLayerItem) => void;
   onUpdateAudioLayer: (id: string, updates: Partial<AudioLayerItem>) => void;
@@ -37,6 +40,7 @@ export const LayerManagerPanel: React.FC<LayerManagerPanelProps> = ({
   onAddVideoLayer,
   onUpdateVideoLayer,
   onDeleteVideoLayer,
+  onReorderVideoLayers,
   audioLayers,
   onAddAudioLayer,
   onUpdateAudioLayer,
@@ -97,6 +101,33 @@ export const LayerManagerPanel: React.FC<LayerManagerPanelProps> = ({
       hasShadow: true,
       isActive: true,
       maskShape,
+    });
+  };
+
+  const handleAddSpecialLayer = (mode: 'adjustment' | 'freeze') => {
+    onAddVideoLayer({
+      id: `vlayer_${Date.now()}`,
+      name: mode === 'adjustment' ? 'Adjustment Color Grade' : `Freeze @ ${currentTime.toFixed(1)}s`,
+      type: 'overlay_media',
+      url: '',
+      startTime: Math.max(0, currentTime),
+      endTime: Math.min(safeDuration, currentTime + (mode === 'freeze' ? 2.5 : 6)),
+      x: mode === 'adjustment' ? 0 : 12,
+      y: mode === 'adjustment' ? 0 : 12,
+      width: mode === 'adjustment' ? 100 : 35,
+      height: mode === 'adjustment' ? 100 : 35,
+      opacity: 1,
+      blendMode: 'normal',
+      volume: 0,
+      isMuted: true,
+      borderRadius: mode === 'adjustment' ? 0 : 12,
+      borderWidth: mode === 'adjustment' ? 0 : 2,
+      borderColor: '#f59e0b',
+      hasShadow: mode === 'freeze',
+      isActive: true,
+      maskShape: 'rect',
+      isAdjustmentLayer: mode === 'adjustment',
+      isFreezeFrame: mode === 'freeze',
     });
   };
 
@@ -260,6 +291,20 @@ export const LayerManagerPanel: React.FC<LayerManagerPanelProps> = ({
                 </div>
                 <div className="text-[10px] text-neutral-400">MP4 / WebM / Img</div>
               </button>
+              <button
+                onClick={() => handleAddSpecialLayer('adjustment')}
+                className="p-2 bg-neutral-950 hover:bg-neutral-800 border border-neutral-800 hover:border-cyan-500 rounded-lg text-left"
+              >
+                <div className="text-xs font-bold text-cyan-300">+ Adjustment</div>
+                <div className="text-[10px] text-neutral-400">Global Grade Strip</div>
+              </button>
+              <button
+                onClick={() => handleAddSpecialLayer('freeze')}
+                className="p-2 bg-neutral-950 hover:bg-neutral-800 border border-neutral-800 hover:border-amber-500 rounded-lg text-left"
+              >
+                <div className="text-xs font-bold text-amber-300">+ Freeze Frame</div>
+                <div className="text-[10px] text-neutral-400">Still Hold @ Playhead</div>
+              </button>
             </div>
           </div>
 
@@ -268,7 +313,7 @@ export const LayerManagerPanel: React.FC<LayerManagerPanelProps> = ({
               No overlay video layers added yet.
             </div>
           ) : (
-            videoLayers.map((layer) => (
+            videoLayers.map((layer, layerIdx) => (
               <div key={layer.id} className="p-3.5 bg-neutral-900 border border-neutral-800 rounded-xl space-y-3">
                 <div className="flex items-center justify-between">
                   <div className="flex items-center gap-2">
@@ -279,10 +324,30 @@ export const LayerManagerPanel: React.FC<LayerManagerPanelProps> = ({
                       type="text"
                       value={layer.name}
                       onChange={(e) => onUpdateVideoLayer(layer.id, { name: e.target.value })}
-                      className="bg-transparent text-xs font-bold text-white border-b border-transparent hover:border-neutral-700 focus:outline-none"
+                      className="bg-transparent text-xs font-bold text-white border-b border-transparent hover:border-neutral-700 focus:outline-none max-w-[140px]"
                     />
                   </div>
                   <div className="flex items-center gap-1">
+                    {onReorderVideoLayers && (
+                      <>
+                        <button
+                          onClick={() => onReorderVideoLayers(layerIdx, 'up')}
+                          disabled={layerIdx === 0}
+                          className="p-1 rounded text-neutral-400 hover:text-white disabled:opacity-30"
+                          title="Move Z-order Up"
+                        >
+                          <ArrowUp className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          onClick={() => onReorderVideoLayers(layerIdx, 'down')}
+                          disabled={layerIdx === videoLayers.length - 1}
+                          className="p-1 rounded text-neutral-400 hover:text-white disabled:opacity-30"
+                          title="Move Z-order Down"
+                        >
+                          <ArrowDown className="w-3.5 h-3.5" />
+                        </button>
+                      </>
+                    )}
                     <button
                       onClick={() => onUpdateVideoLayer(layer.id, { flipHorizontal: !layer.flipHorizontal })}
                       className={`p-1 rounded ${layer.flipHorizontal ? 'text-indigo-400 bg-indigo-950/60' : 'text-neutral-500 hover:text-white'}`}
@@ -408,6 +473,85 @@ export const LayerManagerPanel: React.FC<LayerManagerPanelProps> = ({
                       />
                     </div>
                   )}
+
+                  {/* Feather Edge, Luma Matte, 4-Point Tilt & Keyframe Motion Glide */}
+                  <div className="pt-2 border-t border-neutral-800/70 space-y-2 text-[10px]">
+                    <div className="grid grid-cols-3 gap-2">
+                      <div>
+                        <div className="flex justify-between text-neutral-400 mb-0.5">
+                          <span>Feather</span>
+                          <span>{layer.featherPx || 0}px</span>
+                        </div>
+                        <input
+                          type="range"
+                          min="0"
+                          max="24"
+                          value={layer.featherPx || 0}
+                          onChange={(e) => onUpdateVideoLayer(layer.id, { featherPx: Number(e.target.value) })}
+                          className="w-full accent-indigo-500 h-1"
+                        />
+                      </div>
+                      <div>
+                        <div className="flex justify-between text-neutral-400 mb-0.5">
+                          <span>Tilt X</span>
+                          <span>{layer.perspectiveTiltX || 0}°</span>
+                        </div>
+                        <input
+                          type="range"
+                          min="-35"
+                          max="35"
+                          value={layer.perspectiveTiltX || 0}
+                          onChange={(e) => onUpdateVideoLayer(layer.id, { perspectiveTiltX: Number(e.target.value) })}
+                          className="w-full accent-cyan-500 h-1"
+                        />
+                      </div>
+                      <div>
+                        <div className="flex justify-between text-neutral-400 mb-0.5">
+                          <span>Tilt Y</span>
+                          <span>{layer.perspectiveTiltY || 0}°</span>
+                        </div>
+                        <input
+                          type="range"
+                          min="-35"
+                          max="35"
+                          value={layer.perspectiveTiltY || 0}
+                          onChange={(e) => onUpdateVideoLayer(layer.id, { perspectiveTiltY: Number(e.target.value) })}
+                          className="w-full accent-cyan-500 h-1"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <label className="flex items-center justify-between px-2 py-1 rounded bg-neutral-950 border border-neutral-800 cursor-pointer text-neutral-300">
+                        <span>Luma Matte</span>
+                        <input
+                          type="checkbox"
+                          checked={Boolean(layer.lumaMatte)}
+                          onChange={(e) => onUpdateVideoLayer(layer.id, { lumaMatte: e.target.checked })}
+                          className="w-3 h-3 accent-indigo-500"
+                        />
+                      </label>
+                      <button
+                        onClick={() =>
+                          onUpdateVideoLayer(layer.id, {
+                            keyframes: layer.keyframes?.length
+                              ? []
+                              : [
+                                  { time: layer.startTime, x: layer.x, y: layer.y },
+                                  { time: layer.endTime, x: Math.max(4, Math.min(68, 70 - layer.x)), y: layer.y },
+                                ],
+                          })
+                        }
+                        className={`px-2 py-1 rounded border text-[10px] font-semibold ${
+                          layer.keyframes?.length
+                            ? 'bg-indigo-600/30 border-indigo-400 text-indigo-200'
+                            : 'bg-neutral-950 border-neutral-800 text-neutral-400'
+                        }`}
+                      >
+                        {layer.keyframes?.length ? 'Glide KF: On' : '+ Motion Path KF'}
+                      </button>
+                    </div>
+                  </div>
                 </div>
               </div>
             ))

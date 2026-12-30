@@ -152,6 +152,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   { key: 'largeTouchTargets', label: '48px+ Large Mobile Touch Controls' },
                   { key: 'colorblindSafe', label: 'Colorblind-Safe Track Labels' },
                   { key: 'autosaveEnabled', label: 'IndexedDB Offline Auto-Save' },
+                  { key: 'hideMasksOnPlay', label: 'Auto-Hide Zone Outlines on Play' },
+                  { key: 'autoProxyFallback', label: 'Auto 0.5x Proxy on Heavy Playback' },
+                  { key: 'wakeLockOnExport', label: 'Keep Screen Awake During Exports' },
+                  { key: 'leftHandedThumbDock', label: 'Left-Handed Mobile Thumb Dock' },
                 ] as const
               ).map((item) => (
                 <label

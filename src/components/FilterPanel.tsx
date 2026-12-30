@@ -1,7 +1,7 @@
-import React, { useRef } from 'react';
+import React, { useRef, useState } from 'react';
 import { FilterPreset, VideoFilters } from '../types/editor';
 import { parseCubeLUTSummary } from '../utils/projectPersistence';
-import { Sliders, RotateCcw, Palette, Upload } from 'lucide-react';
+import { Sliders, RotateCcw, Palette, Upload, Copy, ClipboardPaste, Eye } from 'lucide-react';
 
 interface FilterPanelProps {
   filters: VideoFilters;
@@ -25,6 +25,7 @@ const PRESETS: Array<{ id: FilterPreset; label: string; desc: string; previewBg:
 
 export const FilterPanel: React.FC<FilterPanelProps> = ({ filters, onChangeFilters }) => {
   const lutInputRef = useRef<HTMLInputElement>(null);
+  const [copiedGrade, setCopiedGrade] = useState<VideoFilters | null>(null);
 
   const handlePresetSelect = (preset: FilterPreset) => {
     onChangeFilters({
@@ -48,6 +49,16 @@ export const FilterPanel: React.FC<FilterPanelProps> = ({ filters, onChangeFilte
       exposure: 0,
       fade: 0,
       sharpen: 0,
+      lift: 0,
+      gamma: 0,
+      gain: 0,
+      splitToneShadowHue: 0,
+      splitToneHighlightHue: 0,
+      hslTargetHue: 0,
+      hslSatShift: 0,
+      curveMidBoost: 0,
+      hdrRollOff: 0,
+      falseColorAssist: false,
       lutName: undefined,
     });
   };
@@ -68,6 +79,10 @@ export const FilterPanel: React.FC<FilterPanelProps> = ({ filters, onChangeFilte
     });
   };
 
+  const redWeight = Math.min(100, Math.max(15, Math.round((filters.brightness + Math.max(0, filters.temperature)) * 0.55)));
+  const greenWeight = Math.min(100, Math.max(15, Math.round((filters.contrast + (filters.gamma || 0)) * 0.55)));
+  const blueWeight = Math.min(100, Math.max(15, Math.round((filters.saturation - filters.temperature * 0.5) * 0.5)));
+
   return (
     <div className="flex flex-col gap-4 text-sm">
       <div>
@@ -76,13 +91,33 @@ export const FilterPanel: React.FC<FilterPanelProps> = ({ filters, onChangeFilte
             <Palette className="w-3.5 h-3.5 text-indigo-400" />
             Color Grading & LUT Presets (12)
           </label>
-          <button
-            onClick={handleReset}
-            className="text-xs text-neutral-500 hover:text-neutral-300 flex items-center gap-1"
-          >
-            <RotateCcw className="w-3 h-3" />
-            Reset
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              onClick={() => setCopiedGrade({ ...filters })}
+              className="text-xs text-neutral-400 hover:text-white flex items-center gap-1"
+              title="Copy current color grade"
+            >
+              <Copy className="w-3 h-3" />
+              Copy
+            </button>
+            {copiedGrade && (
+              <button
+                onClick={() => onChangeFilters({ ...copiedGrade })}
+                className="text-xs text-cyan-400 hover:text-cyan-200 flex items-center gap-1"
+                title="Paste copied grade"
+              >
+                <ClipboardPaste className="w-3 h-3" />
+                Paste
+              </button>
+            )}
+            <button
+              onClick={handleReset}
+              className="text-xs text-neutral-500 hover:text-neutral-300 flex items-center gap-1"
+            >
+              <RotateCcw className="w-3 h-3" />
+              Reset
+            </button>
+          </div>
         </div>
 
         <div className="grid grid-cols-2 gap-1.5">
@@ -109,6 +144,27 @@ export const FilterPanel: React.FC<FilterPanelProps> = ({ filters, onChangeFilte
         </div>
       </div>
 
+      {/* Live RGB Parade Channel Meter */}
+      <div className="bg-neutral-900/40 border border-neutral-800 rounded-xl p-2.5">
+        <div className="flex items-center justify-between text-[11px] text-neutral-400 mb-1.5">
+          <span>RGB Parade Balance</span>
+          <span className="font-mono-numbers text-neutral-300">
+            R{redWeight} · G{greenWeight} · B{blueWeight}
+          </span>
+        </div>
+        <div className="grid grid-cols-3 gap-1.5 h-3">
+          <div className="bg-neutral-950 rounded overflow-hidden flex items-center p-0.5">
+            <div className="h-full bg-rose-500 rounded-sm transition-all" style={{ width: `${redWeight}%` }} />
+          </div>
+          <div className="bg-neutral-950 rounded overflow-hidden flex items-center p-0.5">
+            <div className="h-full bg-emerald-500 rounded-sm transition-all" style={{ width: `${greenWeight}%` }} />
+          </div>
+          <div className="bg-neutral-950 rounded overflow-hidden flex items-center p-0.5">
+            <div className="h-full bg-sky-500 rounded-sm transition-all" style={{ width: `${blueWeight}%` }} />
+          </div>
+        </div>
+      </div>
+
       {/* Custom .CUBE LUT Importer */}
       <div className="bg-neutral-900/40 border border-neutral-800 rounded-xl p-2.5 flex items-center justify-between gap-2">
         <div className="min-w-0">
@@ -125,6 +181,141 @@ export const FilterPanel: React.FC<FilterPanelProps> = ({ filters, onChangeFilte
           .cube
         </button>
         <input ref={lutInputRef} type="file" accept=".cube" onChange={handleCubeUpload} className="hidden" />
+      </div>
+
+      {/* 3-Way Color Wheels & Tone Curves */}
+      <div className="bg-neutral-900/40 border border-neutral-800 rounded-xl p-3 flex flex-col gap-2.5 text-xs">
+        <div className="flex items-center justify-between border-b border-neutral-800/80 pb-1.5">
+          <span className="font-semibold text-neutral-300">3-Way Color Wheels & HDR</span>
+          <div className="flex items-center gap-2">
+            <label className="flex items-center gap-1 text-[11px] text-neutral-300 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={Number(filters.hdrRollOff || 0) > 0}
+                onChange={(e) => onChangeFilters({ ...filters, hdrRollOff: e.target.checked ? 50 : 0 })}
+                className="w-3.5 h-3.5 accent-amber-500"
+              />
+              HDR Roll-Off
+            </label>
+            <label className="flex items-center gap-1 text-[11px] text-neutral-300 cursor-pointer">
+              <Eye className="w-3 h-3 text-emerald-400" />
+              <input
+                type="checkbox"
+                checked={Boolean(filters.falseColorAssist)}
+                onChange={(e) => onChangeFilters({ ...filters, falseColorAssist: e.target.checked })}
+                className="w-3.5 h-3.5 accent-emerald-500"
+              />
+              False Color
+            </label>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-3 gap-2">
+          <div>
+            <div className="flex justify-between mb-0.5 text-[11px]">
+              <span className="text-neutral-400">Lift</span>
+              <span className="font-mono-numbers text-neutral-200">{filters.lift || 0}</span>
+            </div>
+            <input
+              type="range"
+              min="-30"
+              max="30"
+              value={filters.lift || 0}
+              onChange={(e) => onChangeFilters({ ...filters, lift: Number(e.target.value) })}
+              className="w-full accent-sky-500"
+            />
+          </div>
+          <div>
+            <div className="flex justify-between mb-0.5 text-[11px]">
+              <span className="text-neutral-400">Gamma</span>
+              <span className="font-mono-numbers text-neutral-200">{filters.gamma || 0}</span>
+            </div>
+            <input
+              type="range"
+              min="-30"
+              max="30"
+              value={filters.gamma || 0}
+              onChange={(e) => onChangeFilters({ ...filters, gamma: Number(e.target.value) })}
+              className="w-full accent-amber-400"
+            />
+          </div>
+          <div>
+            <div className="flex justify-between mb-0.5 text-[11px]">
+              <span className="text-neutral-400">Gain</span>
+              <span className="font-mono-numbers text-neutral-200">{filters.gain || 0}</span>
+            </div>
+            <input
+              type="range"
+              min="-30"
+              max="30"
+              value={filters.gain || 0}
+              onChange={(e) => onChangeFilters({ ...filters, gain: Number(e.target.value) })}
+              className="w-full accent-rose-400"
+            />
+          </div>
+        </div>
+
+        <div className="grid grid-cols-2 gap-2">
+          <div>
+            <div className="flex justify-between mb-0.5 text-[11px]">
+              <span className="text-neutral-400">Shadow Hue</span>
+              <span className="font-mono-numbers text-neutral-200">{filters.splitToneShadowHue || 0}°</span>
+            </div>
+            <input
+              type="range"
+              min="0"
+              max="360"
+              value={filters.splitToneShadowHue || 0}
+              onChange={(e) => onChangeFilters({ ...filters, splitToneShadowHue: Number(e.target.value) })}
+              className="w-full accent-indigo-500"
+            />
+          </div>
+          <div>
+            <div className="flex justify-between mb-0.5 text-[11px]">
+              <span className="text-neutral-400">Highlight Hue</span>
+              <span className="font-mono-numbers text-neutral-200">{filters.splitToneHighlightHue || 0}°</span>
+            </div>
+            <input
+              type="range"
+              min="0"
+              max="360"
+              value={filters.splitToneHighlightHue || 0}
+              onChange={(e) => onChangeFilters({ ...filters, splitToneHighlightHue: Number(e.target.value) })}
+              className="w-full accent-amber-500"
+            />
+          </div>
+        </div>
+
+        <div className="grid grid-cols-2 gap-2">
+          <div>
+            <div className="flex justify-between mb-0.5 text-[11px]">
+              <span className="text-neutral-400">RGB Curve Punch</span>
+              <span className="font-mono-numbers text-neutral-200">{filters.curveMidBoost || 0}</span>
+            </div>
+            <input
+              type="range"
+              min="-30"
+              max="30"
+              value={filters.curveMidBoost || 0}
+              onChange={(e) => onChangeFilters({ ...filters, curveMidBoost: Number(e.target.value) })}
+              className="w-full accent-emerald-500"
+            />
+          </div>
+          <div>
+            <div className="flex justify-between mb-0.5 text-[11px]">
+              <span className="text-neutral-400">HSL Sat Shift</span>
+              <span className="font-mono-numbers text-neutral-200">{filters.hslSatShift || 0}</span>
+            </div>
+            <input
+              type="range"
+              min="-50"
+              max="50"
+              value={filters.hslSatShift || 0}
+              onChange={(e) => onChangeFilters({ ...filters, hslSatShift: Number(e.target.value) })}
+              className="w-full accent-pink-500"
+            />
+          </div>
+        </div>
       </div>
 
       {/* Manual Fine-Tune Sliders */}

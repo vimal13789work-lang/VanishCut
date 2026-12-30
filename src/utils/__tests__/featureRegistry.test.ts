@@ -22,10 +22,10 @@ const ALL_DOMAINS: FeatureDomain[] = [
   'workspace_pwa',
 ];
 
-describe('featureRegistry (1,000+ Feature/UI/UX & Automation Catalog)', () => {
-  it('registers at least 1,000 documented features, UI, UX, and automation ops', () => {
+describe('featureRegistry (1,200+ Feature/UI/UX & Automation Catalog)', () => {
+  it('registers at least 1,200 documented features, UI, UX, and automation ops', () => {
     const registry = getFeatureRegistry();
-    expect(registry.length).toBeGreaterThanOrEqual(1000);
+    expect(registry.length).toBeGreaterThanOrEqual(1200);
     expect(FEATURE_REGISTRY.length).toBe(registry.length);
   });
 
@@ -40,11 +40,11 @@ describe('featureRegistry (1,000+ Feature/UI/UX & Automation Catalog)', () => {
     }
   });
 
-  it('covers all 12 core editor and workspace domains with consistent stats', () => {
+  it('covers all 12 core editor and workspace domains with 100% implementation (0 planned gaps)', () => {
     const stats = getFeatureRegistryStats();
     expect(stats.total).toBe(FEATURE_REGISTRY.length);
-    expect(stats.implementedCount + stats.plannedCount).toBe(stats.total);
-    expect(stats.implementedCount).toBeGreaterThan(800);
+    expect(stats.plannedCount).toBe(0);
+    expect(stats.implementedCount).toBe(stats.total);
     expect(stats.automationSafeCount).toBeGreaterThan(500);
 
     for (const domain of ALL_DOMAINS) {

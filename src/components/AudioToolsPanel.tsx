@@ -1,5 +1,7 @@
 import React, { useRef, useState } from 'react';
 import { AudioLayerItem, AudioSettings } from '../types/editor';
+import { applyNormalizedGainToTargetLufs } from '../utils/advancedVideoAlgorithms';
+import { buildSilenceSpeedRampSegments } from '../utils/autoUxEngine';
 import { multiTrackAudio } from '../utils/audioLayerEngine';
 import {
   Volume2,
@@ -10,6 +12,7 @@ import {
   Zap,
   Waves,
   Download,
+  Gauge,
 } from 'lucide-react';
 
 interface AudioToolsPanelProps {
@@ -20,6 +23,7 @@ interface AudioToolsPanelProps {
   currentTime?: number;
   duration?: number;
   onAddAudioLayer?: (layer: AudioLayerItem) => void;
+  onApplySilenceSpeedRamp?: (curve: Array<{ time: number; rate: number }>) => void;
   onSeek?: (t: number) => void;
 }
 
@@ -39,11 +43,15 @@ export const AudioToolsPanel: React.FC<AudioToolsPanelProps> = ({
   currentTime = 0,
   duration = 10,
   onAddAudioLayer,
+  onApplySilenceSpeedRamp,
   onSeek,
 }) => {
   const [isRecordingVO, setIsRecordingVO] = useState(false);
   const [voStatus, setVoStatus] = useState<string | null>(null);
   const [silentRanges, setSilentRanges] = useState<Array<{ start: number; end: number }>>([]);
+  const [beatTimes, setBeatTimes] = useState<number[]>([]);
+  const [detectedLufs, setDetectedLufs] = useState<number | null>(null);
+  const [detectedBpm, setDetectedBpm] = useState<number | null>(null);
   const [analyzingSilence, setAnalyzingSilence] = useState(false);
   const [isExtractingAudio, setIsExtractingAudio] = useState(false);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
@@ -106,9 +114,26 @@ export const AudioToolsPanel: React.FC<AudioToolsPanelProps> = ({
   const handleDetectSilence = async () => {
     if (!videoUrl) return;
     setAnalyzingSilence(true);
-    const { silentRanges: detected } = await multiTrackAudio.extractWaveformAndBeats(videoUrl, 60);
+    const { silentRanges: detected, beatTimes: beats, estimatedLufs, estimatedBpm } =
+      await multiTrackAudio.extractWaveformAndBeats(videoUrl, 60);
     setSilentRanges(detected);
+    setBeatTimes(beats);
+    setDetectedLufs(estimatedLufs);
+    setDetectedBpm(estimatedBpm);
     setAnalyzingSilence(false);
+  };
+
+  const handleNormalizeLufs = () => {
+    const baseLufs = detectedLufs ?? -20;
+    const { gainLinear, gainDb } = applyNormalizedGainToTargetLufs(baseLufs, -14);
+    onChangeAudio({
+      ...audio,
+      volume: Math.min(3, gainLinear),
+      truePeakLimiter: true,
+      compressorEnabled: true,
+    });
+    setVoStatus(`Normalized to -14 LUFS (${gainDb >= 0 ? '+' : ''}${gainDb} dB, -1 dBTP limiter active)`);
+    setTimeout(() => setVoStatus(null), 2600);
   };
 
   const handleExtractAudioFile = async () => {
@@ -217,6 +242,139 @@ export const AudioToolsPanel: React.FC<AudioToolsPanelProps> = ({
             className="w-4 h-4 accent-emerald-500"
           />
         </label>
+
+        <label className="flex items-center justify-between text-xs cursor-pointer">
+          <span className="text-neutral-300 font-medium">True-Peak Brickwall (-1 dBTP)</span>
+          <input
+            type="checkbox"
+            checked={Boolean(audio.truePeakLimiter)}
+            onChange={(e) => onChangeAudio({ ...audio, truePeakLimiter: e.target.checked })}
+            className="w-4 h-4 accent-cyan-500"
+          />
+        </label>
+
+        <label className="flex items-center justify-between text-xs cursor-pointer">
+          <span className="text-neutral-300 font-medium">80Hz Wind-Rumble High-Pass Shield</span>
+          <input
+            type="checkbox"
+            checked={(audio.noiseGateThreshold || 0) >= 25}
+            onChange={(e) =>
+              onChangeAudio({ ...audio, noiseGateThreshold: e.target.checked ? Math.max(30, audio.noiseGateThreshold || 0) : 0 })
+            }
+            className="w-4 h-4 accent-amber-500"
+          />
+        </label>
+
+        <label className="flex items-center justify-between text-xs cursor-pointer">
+          <span className="text-neutral-300 font-medium">Look-Ahead Auto-Ducking BGM</span>
+          <input
+            type="checkbox"
+            checked={Boolean(audio.autoDucking)}
+            onChange={(e) => onChangeAudio({ ...audio, autoDucking: e.target.checked })}
+            className="w-4 h-4 accent-indigo-500"
+          />
+        </label>
+
+        <div className="grid grid-cols-2 gap-1.5 pt-1">
+          <button
+            onClick={handleNormalizeLufs}
+            className="py-1.5 px-2.5 rounded-lg bg-emerald-950/50 hover:bg-emerald-900/60 border border-emerald-700/60 text-emerald-200 text-xs font-semibold flex items-center justify-center gap-1"
+          >
+            <Gauge className="w-3.5 h-3.5 text-emerald-400" />
+            Normalize -14 LUFS
+          </button>
+          <button
+            onClick={() =>
+              onChangeAudio({
+                ...audio,
+                volumeKeyframes: [
+                  { time: 0, gain: 0.3 },
+                  { time: Math.max(0.5, duration * 0.15), gain: audio.volume },
+                  { time: Math.max(1, duration - 0.5), gain: 0.4 },
+                ],
+              })
+            }
+            className="py-1.5 px-2.5 rounded-lg bg-neutral-950 hover:bg-neutral-800 border border-neutral-800 text-neutral-200 text-xs font-semibold"
+          >
+            {audio.volumeKeyframes?.length ? 'Env: Auto Ramp' : '+ Envelope Dip'}
+          </button>
+        </div>
+
+        {/* Pitch, Noise Gate, Room Reverb & BPM Sync */}
+        <div className="pt-2 border-t border-neutral-800/70 flex flex-col gap-2 text-xs">
+          <div>
+            <div className="flex justify-between mb-0.5">
+              <span className="text-neutral-400">Spectral Noise Gate Threshold</span>
+              <span className="font-mono-numbers text-neutral-200">
+                {audio.noiseGateThreshold ? `-${audio.noiseGateThreshold} dB` : 'Off'}
+              </span>
+            </div>
+            <input
+              type="range"
+              min="0"
+              max="80"
+              step="5"
+              value={audio.noiseGateThreshold || 0}
+              onChange={(e) => onChangeAudio({ ...audio, noiseGateThreshold: Number(e.target.value) })}
+              className="w-full accent-indigo-500"
+            />
+          </div>
+
+          <div className="grid grid-cols-2 gap-2">
+            <div>
+              <div className="flex justify-between mb-0.5">
+                <span className="text-neutral-400">Pitch Shift</span>
+                <span className="font-mono-numbers text-neutral-200">
+                  {(audio.pitchSemitones || 0) > 0 ? `+${audio.pitchSemitones}` : audio.pitchSemitones || 0} st
+                </span>
+              </div>
+              <input
+                type="range"
+                min="-12"
+                max="12"
+                step="1"
+                value={audio.pitchSemitones || 0}
+                onChange={(e) => onChangeAudio({ ...audio, pitchSemitones: Number(e.target.value) })}
+                className="w-full accent-violet-500"
+              />
+            </div>
+
+            <div>
+              <div className="flex justify-between mb-0.5">
+                <span className="text-neutral-400">Target BPM</span>
+                <span className="font-mono-numbers text-neutral-200">{audio.targetBpm || detectedBpm || 120}</span>
+              </div>
+              <input
+                type="range"
+                min="70"
+                max="180"
+                step="5"
+                value={audio.targetBpm || 120}
+                onChange={(e) => onChangeAudio({ ...audio, targetBpm: Number(e.target.value) })}
+                className="w-full accent-amber-500"
+              />
+            </div>
+          </div>
+
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-neutral-400">Room Reverb IR</span>
+            <div className="flex gap-1">
+              {(['none', 'studio', 'hall'] as const).map((rm) => (
+                <button
+                  key={rm}
+                  onClick={() => onChangeAudio({ ...audio, convolverRoom: rm })}
+                  className={`px-2 py-1 rounded text-[11px] font-semibold capitalize border ${
+                    (audio.convolverRoom || 'none') === rm
+                      ? 'bg-indigo-600 text-white border-indigo-400'
+                      : 'bg-neutral-950 text-neutral-400 border-neutral-800'
+                  }`}
+                >
+                  {rm}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
       </div>
 
       {/* Voiceover Recorder + Extract Audio + Silence Detector */}
@@ -299,15 +457,47 @@ export const AudioToolsPanel: React.FC<AudioToolsPanelProps> = ({
             </button>
 
             {silentRanges.length > 0 && (
-              <div className="mt-2 flex flex-wrap gap-1">
-                {silentRanges.slice(0, 6).map((r, i) => (
+              <div className="mt-2 space-y-1.5">
+                <div className="flex flex-wrap gap-1">
+                  {silentRanges.slice(0, 6).map((r, i) => (
+                    <button
+                      key={i}
+                      onClick={() => onSeek && onSeek(r.start)}
+                      className="px-2 py-0.5 bg-amber-950/50 border border-amber-800/60 text-amber-300 rounded text-[10px] font-mono"
+                      title="Jump to silent pause"
+                    >
+                      {r.start}s–{r.end}s
+                    </button>
+                  ))}
+                </div>
+                {onApplySilenceSpeedRamp && (
                   <button
-                    key={i}
-                    onClick={() => onSeek && onSeek(r.start)}
-                    className="px-2 py-0.5 bg-amber-950/50 border border-amber-800/60 text-amber-300 rounded text-[10px] font-mono"
-                    title="Jump to silent pause"
+                    onClick={() => {
+                      const segments = buildSilenceSpeedRampSegments(duration, silentRanges, 2.0);
+                      onApplySilenceSpeedRamp(segments.map((s) => ({ time: s.start, rate: s.rate })));
+                      setVoStatus(`Applied 2.0x auto speed-ramp across ${silentRanges.length} silent pause(s).`);
+                      setTimeout(() => setVoStatus(null), 2400);
+                    }}
+                    className="w-full py-1.5 px-2.5 rounded-lg bg-amber-600/20 hover:bg-amber-600/30 border border-amber-500/40 text-amber-200 text-[11px] font-semibold"
                   >
-                    {r.start}s–{r.end}s
+                    Auto Speed-Ramp Silences (2.0x)
+                  </button>
+                )}
+              </div>
+            )}
+
+            {beatTimes.length > 0 && (
+              <div className="mt-2 flex flex-wrap items-center gap-1 text-[10px] text-cyan-300">
+                <span className="text-neutral-400 font-semibold">
+                  {detectedBpm ? `${detectedBpm} BPM · ` : ''}Beats:
+                </span>
+                {beatTimes.slice(0, 6).map((bt, idx) => (
+                  <button
+                    key={idx}
+                    onClick={() => onSeek && onSeek(bt)}
+                    className="px-1.5 py-0.5 bg-cyan-950/50 border border-cyan-800/60 rounded font-mono-numbers hover:bg-cyan-900/60"
+                  >
+                    {bt.toFixed(1)}s
                   </button>
                 ))}
               </div>

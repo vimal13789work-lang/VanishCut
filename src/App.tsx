@@ -24,6 +24,7 @@ import {
   StudioPreferences,
   CanvasGridType,
   SafeZonePlatform,
+  ExportHistoryEntry,
 } from './types/editor';
 import {
   ActiveTaskProgress,
@@ -42,6 +43,7 @@ import {
   importProjectFile,
   loadDraftFromIDB,
   loadPreferences,
+  parseSubtitleContent,
   saveDraftToIDB,
   savePreferences,
 } from './utils/projectPersistence';
@@ -82,13 +84,23 @@ import {
   readAutomationUrlParams,
   renderSeedMatrixSnapshots,
   runBatchRemixExport,
+  runMultiAspectRemixExport,
+  runNaturalLanguageAutoEdit,
 } from './utils/autoVideoModifier';
+import { reorderLayerArray } from './utils/advancedVideoAlgorithms';
 import {
   FrameTelemetry,
   buildIntelligentCleanSlatePlan,
   findSharpestThumbnailFrame,
   sampleVideoTelemetry,
 } from './utils/autoVideoAnalyzer';
+import {
+  clampViewportZoneBounds,
+  deduplicateExportFilename,
+  detectSceneCutTimestamps,
+  mirrorZoneLayoutX,
+  updateLocalTasteProfile,
+} from './utils/autoUxEngine';
 
 import { WatermarkPanel } from './components/WatermarkPanel';
 import { CropPanel } from './components/CropPanel';
@@ -116,6 +128,7 @@ import { KeyboardShortcutsModal } from './components/KeyboardShortcutsModal';
 import { ConfirmModal } from './components/ConfirmModal';
 import { CommandPaletteModal, CommandAction } from './components/CommandPaletteModal';
 import { SettingsModal } from './components/SettingsModal';
+import { SmartAssistBar } from './components/SmartAssistBar';
 
 import {
   Upload,
@@ -241,6 +254,8 @@ export default function App() {
   // Mobile Bottom Drawer & Sheet State
   const [mobileDrawerExpanded, setMobileDrawerExpanded] = useState<boolean>(true);
   const [mobileDrawerHeight, setMobileDrawerHeight] = useState<'half' | 'tall'>('half');
+  const [oneHandedReach, setOneHandedReach] = useState<boolean>(false);
+  const drawerTouchYRef = useRef<number | null>(null);
   const [loadingSampleId, setLoadingSampleId] = useState<string | null>(null);
 
   // Right-Click Context Menu State
@@ -263,6 +278,39 @@ export default function App() {
     if (toastTimeoutRef.current) clearTimeout(toastTimeoutRef.current);
     setShortcutToast(msg);
     toastTimeoutRef.current = window.setTimeout(() => setShortcutToast(null), 1800);
+  }, []);
+
+  const [frameTelemetry, setFrameTelemetry] = useState<FrameTelemetry | null>(null);
+  const [wakeLockActive, setWakeLockActive] = useState<boolean>(false);
+  const [exportHistory, setExportHistory] = useState<ExportHistoryEntry[]>(() => {
+    try {
+      const saved = localStorage.getItem('vanishcut_export_ledger_v1');
+      return saved ? JSON.parse(saved) : [];
+    } catch {
+      return [];
+    }
+  });
+
+  const recordExportEntry = useCallback((entry: Omit<ExportHistoryEntry, 'id' | 'timestamp'>) => {
+    setExportHistory((prev) => {
+      const dedupedName = deduplicateExportFilename(
+        entry.filename,
+        prev.map((p) => p.filename)
+      );
+      const next: ExportHistoryEntry[] = [
+        {
+          id: `exp_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          timestamp: Date.now(),
+          ...entry,
+          filename: dedupedName,
+        },
+        ...prev,
+      ].slice(0, 20);
+      try {
+        localStorage.setItem('vanishcut_export_ledger_v1', JSON.stringify(next));
+      } catch {}
+      return next;
+    });
   }, []);
 
 
@@ -744,6 +792,57 @@ export default function App() {
     showShortcutFeedback,
   ]);
 
+  // Universal Clipboard Paste handler (images -> stickers, SRT text -> subtitles)
+  useEffect(() => {
+    const onPaste = async (e: ClipboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) return;
+      const items = e.clipboardData?.items;
+      if (!items) return;
+      for (let i = 0; i < items.length; i++) {
+        const item = items[i];
+        if (item.type.startsWith('image/')) {
+          const blob = item.getAsFile();
+          if (!blob) continue;
+          const reader = new FileReader();
+          reader.onload = () => {
+            if (typeof reader.result === 'string') {
+              const stk: StickerOverlayItem = {
+                id: `stk_paste_${Date.now()}`,
+                name: 'Pasted Graphic',
+                category: 'custom',
+                content: reader.result,
+                x: 42,
+                y: 42,
+                width: 18,
+                height: 18,
+                opacity: 1,
+                startTime: currentTime,
+                endTime: Math.min(Math.max(duration, 1), currentTime + 4),
+                isActive: true,
+              };
+              setStickers((prev) => [...prev, stk]);
+              setSelectedStickerId(stk.id);
+              showShortcutFeedback('Pasted clipboard image overlay');
+            }
+          };
+          reader.readAsDataURL(blob);
+          return;
+        }
+      }
+      const textData = e.clipboardData?.getData('text/plain');
+      if (textData && textData.includes('-->')) {
+        const parsed = parseSubtitleContent(textData);
+        if (parsed.length > 0) {
+          setSubtitles((prev) => [...prev, ...parsed]);
+          showShortcutFeedback(`Pasted ${parsed.length} caption cues`);
+        }
+      }
+    };
+    window.addEventListener('paste', onPaste);
+    return () => window.removeEventListener('paste', onPaste);
+  }, [currentTime, duration, showShortcutFeedback]);
+
   // AutoVideoModifier Handlers
   const getAutomationCtx = useCallback((): AutomationExecutionContext => ({
     duration: duration || 10,
@@ -872,11 +971,22 @@ export default function App() {
       });
 
       if (rendered.url) {
+        const outName = `${(videoMeta?.name || 'clip').replace(/\.[^/.]+$/, '')}_${config.genomeId}_seed${res.seed}.${rendered.filename.split('.').pop() || 'webm'}`;
         const a = document.createElement('a');
         a.href = rendered.url;
-        a.download = `${(videoMeta?.name || 'clip').replace(/\.[^/.]+$/, '')}_${config.genomeId}_seed${res.seed}.${rendered.filename.split('.').pop() || 'webm'}`;
+        a.download = outName;
         a.click();
         setTimeout(() => URL.revokeObjectURL(rendered.url), 4000);
+        recordExportEntry({
+          filename: outName,
+          sizeBytes: rendered.blob.size,
+          format: res.finalState.exportConfig.format,
+          aspectRatio: res.finalState.crop.aspectRatio,
+          seed: res.seed,
+          genomeId: config.genomeId,
+        });
+        const nextWeights = updateLocalTasteProfile(preferences.tasteWeights || {}, config.genomeId, 1);
+        handleChangePreferences({ ...preferences, tasteWeights: nextWeights });
       }
 
       setActiveTask({
@@ -963,6 +1073,65 @@ export default function App() {
     }
   }, [getAutomationCtx, videoMeta?.name, buildPipelineState]);
 
+  const handleRunMultiAspectPackExport = useCallback(async (config: AutoModifierConfig) => {
+    const video = videoRef.current;
+    if (!video) return;
+    const ctx = getAutomationCtx();
+    const telemetry = config.telemetry || sampleVideoTelemetry(video);
+
+    isCancelledRef.current = false;
+    setActiveTask({
+      taskType: 'split',
+      taskTitle: 'Exporting 9:16 + 1:1 + 16:9 Pack',
+      isProcessing: true,
+      progress: 0,
+      elapsedSeconds: 0,
+      etaSeconds: Math.round(ctx.duration * 3),
+      currentStepMessage: 'Preparing 9:16 vertical export...',
+    });
+
+    try {
+      const pack = await runMultiAspectRemixExport({
+        video,
+        baseName: videoMeta?.name || 'video',
+        baseState: buildPipelineState(),
+        ctx,
+        config: { ...config, telemetry },
+        isCancelledRef,
+        autoDownload: true,
+        onProgress: ({ index, total, aspect, innerProgress }) => {
+          const overall = Math.round(((index + innerProgress.progress / 100) / Math.max(1, total)) * 100);
+          setActiveTask((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  progress: overall,
+                  etaSeconds: innerProgress.etaSeconds,
+                  currentStepMessage: `Rendering ${aspect} (${index + 1}/${total}) - ${innerProgress.progress}%`,
+                }
+              : null
+          );
+        },
+      });
+
+      setActiveTask({
+        taskType: 'split',
+        taskTitle: 'Exported Multi-Aspect Zip Pack',
+        isProcessing: false,
+        progress: 100,
+        elapsedSeconds: 0,
+        etaSeconds: 0,
+        currentStepMessage: `Downloaded ${pack.zipFilename}`,
+      });
+    } catch {
+      if (!isCancelledRef.current) {
+        setActiveTask((prev) =>
+          prev ? { ...prev, isProcessing: false, error: 'Multi-aspect pack export failed' } : null
+        );
+      }
+    }
+  }, [getAutomationCtx, videoMeta?.name, buildPipelineState]);
+
   const handleGenerateSeedMatrix = useCallback((
     genomeId: StyleGenomeId,
     intensityBudget: number,
@@ -1026,7 +1195,78 @@ export default function App() {
       ...prev,
       trimEnd: prev.trimEnd > 0 ? prev.trimEnd : dur,
     }));
+    window.setTimeout(() => {
+      if (videoRef.current && videoRef.current.readyState >= 2) {
+        setFrameTelemetry(sampleVideoTelemetry(videoRef.current));
+      }
+    }, 180);
   };
+
+  const handleAutoSceneCutMarkers = useCallback(async () => {
+    const video = videoRef.current;
+    if (!video || !duration) return;
+    const origTime = video.currentTime;
+    const wasPlaying = !video.paused;
+    if (wasPlaying) video.pause();
+    const samples: Array<{ time: number; meanLuma: number }> = [];
+    const probeCanvas = document.createElement('canvas');
+    probeCanvas.width = 48;
+    probeCanvas.height = 27;
+    const pCtx = probeCanvas.getContext('2d', { willReadFrequently: true });
+    const count = Math.min(20, Math.max(6, Math.round(duration * 2)));
+    for (let i = 0; i <= count; i++) {
+      const t = (i / count) * duration;
+      await new Promise<void>((res) => {
+        const done = () => {
+          video.removeEventListener('seeked', done);
+          res();
+        };
+        video.addEventListener('seeked', done, { once: true });
+        video.currentTime = t;
+        window.setTimeout(done, 180);
+      });
+      if (pCtx && video.videoWidth) {
+        pCtx.drawImage(video, 0, 0, 48, 27);
+        const img = pCtx.getImageData(0, 0, 48, 27).data;
+        let lSum = 0;
+        for (let px = 0; px < img.length; px += 4) {
+          lSum += img[px] * 0.299 + img[px + 1] * 0.587 + img[px + 2] * 0.114;
+        }
+        samples.push({ time: Number(t.toFixed(2)), meanLuma: lSum / (48 * 27) });
+      }
+    }
+    video.currentTime = origTime;
+    const cutTimes = detectSceneCutTimestamps(samples);
+    if (cutTimes.length === 0) {
+      showShortcutFeedback('No sharp scene cuts detected in clip');
+    } else {
+      const cutMarkers: TimelineMarker[] = cutTimes.map((t, idx) => ({
+        id: `cut_${Date.now()}_${idx}`,
+        time: t,
+        label: `Cut ${idx + 1}`,
+        color: '#06b6d4',
+      }));
+      setMarkers((prev) => [...prev, ...cutMarkers]);
+      showShortcutFeedback(`Added ${cutMarkers.length} scene-cut chapter marker(s)`);
+    }
+  }, [duration, showShortcutFeedback]);
+
+  const handleRunNaturalLanguagePrompt = useCallback((prompt: string) => {
+    recordUndoState();
+    const ctx = getAutomationCtx();
+    const res = runNaturalLanguageAutoEdit({
+      prompt,
+      baseState: buildPipelineState(),
+      ctx,
+      intensityBudget: 75,
+    });
+    if (res.operations.length === 0) {
+      showShortcutFeedback('No recognized edit keywords — try "moody 9:16 vocal under 8mb"');
+      return;
+    }
+    applyPipelineStateToReact(res.finalState);
+    showShortcutFeedback(`Applied: ${res.summary.slice(0, 2).join(' + ')}`);
+  }, [recordUndoState, getAutomationCtx, buildPipelineState, applyPipelineStateToReact, showShortcutFeedback]);
 
   const togglePlay = () => {
     const video = videoRef.current;
@@ -1497,6 +1737,12 @@ export default function App() {
     setVideoLayers((prev) => prev.filter((l) => l.id !== id));
     if (selectedVideoLayerId === id) setSelectedVideoLayerId(null);
     showShortcutFeedback('Video layer removed');
+  };
+
+  const handleReorderVideoLayers = (index: number, direction: 'up' | 'down') => {
+    recordUndoState();
+    setVideoLayers((prev) => reorderLayerArray(prev, index, direction));
+    showShortcutFeedback(`Moved layer ${direction}`);
   };
 
   // Audio Layer Handlers
@@ -2046,10 +2292,18 @@ export default function App() {
     }
   };
 
-  // Video Export execution
+  // Video Export execution with optional Screen Wake Lock
   const handleStartExport = async () => {
     const video = videoRef.current;
     if (!video) return;
+
+    let wakeSentinel: { release?: () => Promise<void> } | null = null;
+    if (preferences.wakeLockOnExport && 'wakeLock' in navigator) {
+      try {
+        wakeSentinel = await (navigator as unknown as { wakeLock: { request: (t: string) => Promise<{ release?: () => Promise<void> }> } }).wakeLock.request('screen');
+        setWakeLockActive(true);
+      } catch {}
+    }
 
     isCancelledRef.current = false;
     setExportProgress({
@@ -2061,7 +2315,7 @@ export default function App() {
     });
 
     try {
-      await exportVideoWithEdits({
+      const result = await exportVideoWithEdits({
         video,
         zones,
         crop,
@@ -2080,6 +2334,12 @@ export default function App() {
         onProgress: (p) => setExportProgress(p),
         isCancelledRef,
       });
+      recordExportEntry({
+        filename: result.filename,
+        sizeBytes: result.blob.size,
+        format: exportConfig.format,
+        aspectRatio: crop.aspectRatio,
+      });
     } catch (err: unknown) {
       if (!isCancelledRef.current) {
         setExportProgress((prev) => ({
@@ -2088,6 +2348,9 @@ export default function App() {
           error: (err as Error)?.message || 'Export error occurred.',
         }));
       }
+    } finally {
+      setWakeLockActive(false);
+      wakeSentinel?.release?.().catch(() => {});
     }
   };
 
@@ -2189,6 +2452,16 @@ export default function App() {
               onDeleteZone={handleDeleteZone}
               onDuplicateZone={handleDuplicateZone}
               onSmartAutoScan={handleSmartAutoScan}
+              onMirrorZonesX={() => {
+                recordUndoState();
+                setZones((prev) => prev.map(mirrorZoneLayoutX));
+                showShortcutFeedback('Mirrored watermark zones across X axis');
+              }}
+              onClampZonesBounds={() => {
+                recordUndoState();
+                setZones((prev) => prev.map(clampViewportZoneBounds));
+                showShortcutFeedback('Clamped all zones inside frame bounds');
+              }}
               onApplyPreset={handleApplyPreset}
               currentTime={currentTime}
               duration={duration}
@@ -2201,6 +2474,7 @@ export default function App() {
               onAddVideoLayer={handleAddVideoLayer}
               onUpdateVideoLayer={handleUpdateVideoLayer}
               onDeleteVideoLayer={handleDeleteVideoLayer}
+              onReorderVideoLayers={handleReorderVideoLayers}
               audioLayers={audioLayers}
               onAddAudioLayer={handleAddAudioLayer}
               onUpdateAudioLayer={handleUpdateAudioLayer}
@@ -2257,6 +2531,30 @@ export default function App() {
               onChangeSubtitles={setSubtitles}
               subtitleStyle={subtitleStyle}
               onChangeSubtitleStyle={setSubtitleStyle}
+              onQuickAddHeadline={(headline) => {
+                recordUndoState();
+                const id = `txt_hook_${Date.now()}`;
+                setTexts((prev) => [
+                  ...prev,
+                  {
+                    id,
+                    text: headline,
+                    x: 50,
+                    y: 22,
+                    fontSize: 22,
+                    fontFamily: 'Anton, sans-serif',
+                    color: '#fde047',
+                    fontWeight: '900',
+                    strokeColor: '#000000',
+                    strokeWidth: 4,
+                    animation: 'pop_bounce',
+                    startTime: 0,
+                    endTime: Math.min(duration || 10, 3.2),
+                    isActive: true,
+                  },
+                ]);
+                setSelectedTextId(id);
+              }}
               currentTime={currentTime}
               duration={duration}
             />
@@ -2291,6 +2589,11 @@ export default function App() {
               currentTime={currentTime}
               duration={duration}
               onAddAudioLayer={handleAddAudioLayer}
+              onApplySilenceSpeedRamp={(curve) => {
+                recordUndoState();
+                setSettings((prev) => ({ ...prev, speedRampCurve: curve }));
+                showShortcutFeedback('Applied 2.0x speed ramp across silences');
+              }}
               onSeek={handleSeek}
             />
           );
@@ -2302,6 +2605,8 @@ export default function App() {
               onApplyGenomeSeed={handleApplyGenomeSeed}
               onRunLuckyDownload={handleRunLuckyDownload}
               onRunBatchZipExport={handleRunBatchZipExport}
+              onRunMultiAspectPackExport={handleRunMultiAspectPackExport}
+              onSetTargetSizeMb={(mb) => setExportConfig((prev) => ({ ...prev, targetSizeMb: mb }))}
               onGenerateSeedMatrix={handleGenerateSeedMatrix}
               onApplySeedTile={(tile) => {
                 recordUndoState();
@@ -2317,6 +2622,8 @@ export default function App() {
               }}
               onExtractSharpestCover={handleExtractSharpestCover}
               onPromoteCurrentAsMacro={handleSaveCurrentAsMacro}
+              tasteWeights={preferences.tasteWeights}
+              exportHistory={exportHistory}
             />
           );
         case 'macros':
@@ -3905,6 +4212,33 @@ export default function App() {
 
         {/* Center Canvas Viewport & Scrubber Timeline */}
         <main className="flex-1 flex flex-col bg-neutral-950 relative overflow-hidden">
+          {videoMeta && (
+            <SmartAssistBar
+              videoName={videoMeta.name}
+              videoWidth={videoMeta.width}
+              videoHeight={videoMeta.height}
+              duration={duration}
+              crop={crop}
+              telemetry={frameTelemetry}
+              onApplyQuickOrientationFlip={(target) => {
+                recordUndoState();
+                if (target === '9:16') {
+                  setCrop({ enabled: true, aspectRatio: '9:16', x: 21.875, y: 0, width: 56.25, height: 100, zoom: 1, panX: 0, panY: 0 });
+                } else {
+                  setCrop({ enabled: true, aspectRatio: '16:9', x: 0, y: 0, width: 100, height: 100, zoom: 1, panX: 0, panY: 0 });
+                }
+                showShortcutFeedback(`Switched to ${target}`);
+              }}
+              onApplySceneGrade={(partial, label) => {
+                recordUndoState();
+                setFilters((prev) => ({ ...prev, ...partial }));
+                showShortcutFeedback(`Applied ${label}`);
+              }}
+              onAutoSceneCutMarkers={handleAutoSceneCutMarkers}
+              onRunNaturalLanguagePrompt={handleRunNaturalLanguagePrompt}
+            />
+          )}
+
           {videoMeta ? (
             <div className="flex-1 min-h-[200px] max-h-[46vh] sm:max-h-[50vh] lg:max-h-none relative flex items-center justify-center p-2 sm:p-3 overflow-hidden">
               <VideoCanvas
@@ -3963,6 +4297,10 @@ export default function App() {
                 videoHeight={videoMeta?.height || 720}
                 videoDuration={duration}
                 videoSizeBytes={videoMeta?.sizeBytes}
+                isPlaying={isPlaying}
+                hideMasksOnPlay={Boolean(preferences.hideMasksOnPlay)}
+                gestureCoachSeen={Boolean(preferences.gestureCoachSeen)}
+                onDismissGestureCoach={() => handleChangePreferences({ ...preferences, gestureCoachSeen: true })}
               />
             </div>
           ) : (
@@ -4110,7 +4448,22 @@ export default function App() {
               {/* Drawer Top Grab Handle & Controls Bar */}
               <div
                 onClick={() => setMobileDrawerHeight((h) => (h === 'tall' ? 'half' : 'tall'))}
-                className="pt-1.5 pb-1 px-3 flex items-center justify-between cursor-pointer border-b border-neutral-800/60 bg-neutral-900/60"
+                onTouchStart={(e) => {
+                  drawerTouchYRef.current = e.touches[0]?.clientY ?? null;
+                }}
+                onTouchEnd={(e) => {
+                  if (drawerTouchYRef.current === null) return;
+                  const endY = e.changedTouches[0]?.clientY ?? drawerTouchYRef.current;
+                  const dy = endY - drawerTouchYRef.current;
+                  drawerTouchYRef.current = null;
+                  if (dy > 45) {
+                    if (mobileDrawerHeight === 'tall') setMobileDrawerHeight('half');
+                    else setMobileDrawerExpanded(false);
+                  } else if (dy < -45) {
+                    setMobileDrawerHeight('tall');
+                  }
+                }}
+                className="pt-1.5 pb-1 px-3 flex items-center justify-between cursor-pointer border-b border-neutral-800/60 bg-neutral-900/60 touch-none"
               >
                 <div className="flex items-center gap-2">
                   <Sliders className="w-3.5 h-3.5 text-indigo-400" />
@@ -4119,11 +4472,20 @@ export default function App() {
                   </span>
                 </div>
 
-                {/* Centered Grab Pill */}
+                {/* Centered Grab Bar */}
                 <div className="w-10 h-1 bg-neutral-700 rounded-full" />
 
-                {/* Right: Height toggle & Collapse button */}
+                {/* Right: One-Hand Reach, Height toggle & Collapse button */}
                 <div className="flex items-center gap-1.5" onClick={(e) => e.stopPropagation()}>
+                  <button
+                    onClick={() => setOneHandedReach((v) => !v)}
+                    className={`px-1.5 py-0.5 rounded text-[10px] font-semibold transition-colors ${
+                      oneHandedReach ? 'bg-indigo-600 text-white' : 'bg-neutral-800 text-neutral-400 hover:text-white'
+                    }`}
+                    title="One-Handed Bottom Reach Layout"
+                  >
+                    1-Hand
+                  </button>
                   <button
                     onClick={() => setMobileDrawerHeight((h) => (h === 'tall' ? 'half' : 'tall'))}
                     className="p-1 rounded text-neutral-400 hover:text-white"
@@ -4142,7 +4504,15 @@ export default function App() {
               </div>
 
               {/* Drawer Scrollable Panel Content */}
-              <div className="flex-1 overflow-y-auto p-3.5 custom-scrollbar">
+              <div
+                className={`flex-1 overflow-y-auto p-3.5 custom-scrollbar transition-all ${
+                  preferences.leftHandedThumbDock
+                    ? 'w-[86%] mr-auto border-r border-neutral-800/60'
+                    : oneHandedReach
+                    ? 'w-[86%] ml-auto border-l border-neutral-800/60'
+                    : 'w-full'
+                }`}
+              >
                 {renderToolContent()}
               </div>
             </div>
@@ -4222,6 +4592,13 @@ export default function App() {
         onCaptureSnapshot={handleCaptureSnapshot}
         clipDuration={Math.max(1, (settings.trimEnd > settings.trimStart ? settings.trimEnd : duration) - settings.trimStart)}
         markers={markers}
+        aspectRatio={crop.aspectRatio}
+        subtitles={subtitles}
+        projectName={videoMeta?.name || 'Studio Master'}
+        activeZoneCount={zones.filter((z) => z.isActive).length}
+        volumeGain={audio.volume}
+        audioMuted={audio.isMuted}
+        wakeLockActive={wakeLockActive}
       />
 
       {/* PREFERENCES, THEMES & OFFLINE STORAGE MODAL */}

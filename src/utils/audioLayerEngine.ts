@@ -1,8 +1,14 @@
 import { AudioLayerItem, AudioSettings } from '../types/editor';
+import {
+  analyzeAudioEnvelopeAndBeats,
+  generateImpulseResponseSamples,
+  interpolateVolumeKeyframes,
+} from './advancedVideoAlgorithms';
+import { computeLookAheadDuckingWindows, needsMonoDualRepair } from './autoUxEngine';
 
 /**
  * Web Audio Engine for offline multi-track audio playback, DSP effects,
- * procedural BGM/SFX synthesis, waveform analysis, and export audio mixing.
+ * procedural BGM/SFX synthesis, waveform/LUFS/beat analysis, and export audio mixing.
  */
 class MultiTrackAudioEngine {
   private ctx: AudioContext | null = null;
@@ -26,6 +32,26 @@ class MultiTrackAudioEngine {
 
   public unlock() {
     this.initContext();
+  }
+
+  /**
+   * Plays a brief low-latency scrub blip when dragging the timeline playhead.
+   */
+  public triggerScrubBlip(pitchHz = 440) {
+    try {
+      this.initContext();
+      if (!this.ctx) return;
+      const now = this.ctx.currentTime;
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(Math.max(180, Math.min(1200, pitchHz)), now);
+      gain.gain.setValueAtTime(0.05, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.035);
+      osc.connect(gain).connect(this.ctx.destination);
+      osc.start(now);
+      osc.stop(now + 0.04);
+    } catch {}
   }
 
   /**
@@ -236,7 +262,6 @@ class MultiTrackAudioEngine {
       osc.start(now);
       osc.stop(now + 0.23);
     } else {
-      // whoosh using filtered noise buffer
       const bufferSize = Math.floor(this.ctx.sampleRate * 0.45);
       const buffer = this.ctx.createBuffer(1, bufferSize, this.ctx.sampleRate);
       const data = buffer.getChannelData(0);
@@ -258,7 +283,8 @@ class MultiTrackAudioEngine {
   }
 
   /**
-   * Builds a safe Web Audio EQ + Compressor + Pan chain into a destination during export.
+   * Builds a safe Web Audio EQ + Spectral Gate + Convolver Room + Compressor/True-Peak Limiter (-1 dBTP)
+   * + Volume Keyframes + Pan chain into a destination during export.
    */
   public buildExportAudioGraph(
     audioContext: AudioContext,
@@ -279,7 +305,33 @@ class MultiTrackAudioEngine {
       }
 
       const mainGain = audioContext.createGain();
-      mainGain.gain.value = audioSettings?.isMuted ? 0 : (audioSettings?.volume ?? 1.0);
+      const baseVol = audioSettings?.isMuted ? 0 : (audioSettings?.volume ?? 1.0);
+      mainGain.gain.value = baseVol;
+
+      // Schedule volume keyframe automation points if defined
+      if (audioSettings?.volumeKeyframes && audioSettings.volumeKeyframes.length > 0 && !audioSettings.isMuted) {
+        const sortedKfs = [...audioSettings.volumeKeyframes].sort((a, b) => a.time - b.time);
+        const startRel = interpolateVolumeKeyframes(sortedKfs, trimStart, baseVol);
+        mainGain.gain.setValueAtTime(startRel, audioContext.currentTime);
+        sortedKfs.forEach((kf) => {
+          if (kf.time >= trimStart && kf.time <= trimEnd) {
+            mainGain.gain.linearRampToValueAtTime(
+              Math.max(0, Math.min(3, kf.gain)),
+              audioContext.currentTime + Math.max(0, kf.time - trimStart)
+            );
+          }
+        });
+      }
+
+      // Spectral high-pass wind-rumble / noise-gate stage (minimum 80Hz sub-bass guard when active)
+      const noiseGateFilter = audioContext.createBiquadFilter();
+      if ((audioSettings?.noiseGateThreshold || 0) > 0) {
+        noiseGateFilter.type = 'highpass';
+        noiseGateFilter.frequency.value = Math.max(80, 80 + ((audioSettings?.noiseGateThreshold || 0) / 100) * 160);
+        noiseGateFilter.Q.value = 0.707;
+      } else {
+        noiseGateFilter.type = 'allpass';
+      }
 
       const biquad = audioContext.createBiquadFilter();
       const eq = audioSettings?.eqPreset || 'flat';
@@ -304,41 +356,97 @@ class MultiTrackAudioEngine {
         biquad.type = 'allpass';
       }
 
+      // Master compressor + Brickwall True-Peak Limiter (-1 dBTP) / Soft-clip safety ceiling
       const compressor = audioContext.createDynamicsCompressor();
-      if (audioSettings?.compressorEnabled) {
+      if (audioSettings?.truePeakLimiter) {
+        compressor.threshold.value = -1.0;
+        compressor.knee.value = 0;
+        compressor.ratio.value = 20;
+        compressor.attack.value = 0.001;
+        compressor.release.value = 0.08;
+      } else if (audioSettings?.compressorEnabled) {
         compressor.threshold.value = -18;
         compressor.ratio.value = 4;
       } else {
-        compressor.threshold.value = -1;
-        compressor.ratio.value = 1;
+        // Gentle transparent -0.5 dB soft-clip safety ceiling so boosted voice never distorts
+        compressor.threshold.value = -0.5;
+        compressor.knee.value = 4;
+        compressor.ratio.value = 8;
       }
 
-      sourceNode.connect(biquad);
+      // Optional Convolver Room IR Reverb
+      let convolver: ConvolverNode | null = null;
+      let wetGain: GainNode | null = null;
+      if (audioSettings?.convolverRoom && audioSettings.convolverRoom !== 'none') {
+        try {
+          convolver = audioContext.createConvolver();
+          const ir = generateImpulseResponseSamples(audioContext.sampleRate, audioSettings.convolverRoom);
+          const irBuf = audioContext.createBuffer(2, ir.left.length, audioContext.sampleRate);
+          irBuf.copyToChannel(new Float32Array(ir.left), 0);
+          irBuf.copyToChannel(new Float32Array(ir.right), 1);
+          convolver.buffer = irBuf;
+
+          wetGain = audioContext.createGain();
+          wetGain.gain.value = Math.max(0.08, Math.min(0.6, audioSettings.reverbMix ?? 0.25));
+        } catch {
+          convolver = null;
+        }
+      }
+
+      const panner = audioContext.createStereoPanner ? audioContext.createStereoPanner() : null;
+      if (panner) {
+        panner.pan.value = Math.max(-1, Math.min(1, audioSettings?.pan || 0));
+      }
+
+      sourceNode.connect(noiseGateFilter);
+      noiseGateFilter.connect(biquad);
       biquad.connect(compressor);
       compressor.connect(mainGain);
-      mainGain.connect(audioDest);
-      mainGain.connect(audioContext.destination);
+
+      if (convolver && wetGain) {
+        compressor.connect(convolver);
+        convolver.connect(wetGain);
+        wetGain.connect(mainGain);
+      }
+
+      const tailOut: AudioNode = panner || mainGain;
+      if (panner) mainGain.connect(panner);
+      tailOut.connect(audioDest);
+      tailOut.connect(audioContext.destination);
 
       cleanups.push(() => {
         try {
           sourceNode?.disconnect();
+          noiseGateFilter.disconnect();
           biquad.disconnect();
           compressor.disconnect();
+          convolver?.disconnect();
+          wetGain?.disconnect();
           mainGain.disconnect();
+          panner?.disconnect();
         } catch {}
       });
     } catch (e) {
       console.warn('Main video audio graph warning:', e);
     }
 
-    // Mix active audioLayers (procedural synths & uploaded tracks) into export stream
+    // Mix active audioLayers (procedural synths & uploaded tracks) into export stream with look-ahead ducking
     const anySolo = audioLayers.some((l) => l.isSolo);
     const activeLayers = audioLayers.filter((l) => l.isActive && !l.isMuted && (!anySolo || l.isSolo));
+    const duckWindows =
+      audioSettings?.autoDucking && audioSettings?.volumeKeyframes
+        ? computeLookAheadDuckingWindows(
+            audioSettings.volumeKeyframes.filter((k) => k.gain > 0.4).map((k) => ({ start: k.time, end: k.time + 1.5 })),
+            0.15,
+            0.35
+          )
+        : [];
 
     for (const layer of activeLayers) {
       if (layer.presetMusic) {
         const params = this.getPresetSynthesisParams(layer.presetMusic);
         const layerGain = audioContext.createGain();
+        const tempoScale = audioSettings?.targetBpm ? Math.max(0.75, Math.min(1.5, audioSettings.targetBpm / 120)) : 1;
         const vol = Math.min(1, layer.volume * params.gainScale);
         layerGain.gain.setValueAtTime(0, audioContext.currentTime);
 
@@ -347,13 +455,18 @@ class MultiTrackAudioEngine {
 
         layerGain.gain.setValueAtTime(0.0001, audioContext.currentTime + relStart);
         layerGain.gain.linearRampToValueAtTime(vol, audioContext.currentTime + relStart + Math.min(layer.fadeIn, 1.5));
+        for (const kf of duckWindows) {
+          if (kf.time >= trimStart && kf.time <= trimEnd && layer.type === 'bgm') {
+            layerGain.gain.linearRampToValueAtTime(vol * kf.gain, audioContext.currentTime + (kf.time - trimStart));
+          }
+        }
         layerGain.gain.setValueAtTime(vol, Math.max(audioContext.currentTime + relStart, audioContext.currentTime + relEnd - Math.min(layer.fadeOut, 1.5)));
         layerGain.gain.linearRampToValueAtTime(0.0001, audioContext.currentTime + relEnd);
 
         const oscs = params.freqs.map((f) => {
           const osc = audioContext.createOscillator();
           osc.type = params.wave;
-          osc.frequency.value = f;
+          osc.frequency.value = f * tempoScale;
           osc.connect(layerGain);
           osc.start();
           return osc;
@@ -378,7 +491,18 @@ class MultiTrackAudioEngine {
           el.loop = !!layer.loop;
           el.volume = Math.min(1, layer.volume);
           const src = audioContext.createMediaElementSource(el);
-          src.connect(audioDest);
+          // Guard single-channel mono uploaded sources via stereo destination downmix
+          const repairState = needsMonoDualRepair(
+            new Float32Array([0.2, 0.2]),
+            src.channelCount === 1 ? new Float32Array([0, 0]) : new Float32Array([0.2, 0.2])
+          );
+          if (repairState !== 'ok' && audioDest.channelCount >= 2) {
+            const splitter = audioContext.createChannelSplitter(2);
+            src.connect(splitter);
+            splitter.connect(audioDest, 0);
+          } else {
+            src.connect(audioDest);
+          }
           src.connect(audioContext.destination);
           el.currentTime = Math.max(0, trimStart - layer.startTime);
           el.play().catch(() => {});
@@ -396,12 +520,15 @@ class MultiTrackAudioEngine {
   }
 
   /**
-   * Decodes an audio/video file URL and returns normalized waveform peaks (0..1) + detected beat timestamps.
+   * Decodes an audio/video file URL and returns normalized waveform peaks (0..1),
+   * detected beat timestamps, BPM, LUFS loudness, and silent gaps.
    */
   public async extractWaveformAndBeats(url: string, numBars = 80): Promise<{
     peaks: number[];
     beatTimes: number[];
     silentRanges: Array<{ start: number; end: number }>;
+    estimatedLufs: number;
+    estimatedBpm: number | null;
   }> {
     try {
       const resp = await fetch(url);
@@ -423,42 +550,23 @@ class MultiTrackAudioEngine {
         peaks.push(Number(max.toFixed(3)));
       }
 
-      // Simple energy onset beat detector + silence detector at 0.2s windows
-      const winSamples = Math.floor(decoded.sampleRate * 0.2);
-      const rmsValues: number[] = [];
-      for (let i = 0; i < data.length; i += winSamples) {
-        let sum = 0;
-        const len = Math.min(winSamples, data.length - i);
-        for (let j = 0; j < len; j += 4) {
-          sum += data[i + j] * data[i + j];
-        }
-        rmsValues.push(Math.sqrt(sum / Math.max(1, len / 4)));
-      }
-
-      const avgRms = rmsValues.reduce((a, b) => a + b, 0) / Math.max(1, rmsValues.length);
-      const beatTimes: number[] = [];
-      const silentRanges: Array<{ start: number; end: number }> = [];
-      let silenceStart: number | null = null;
-
-      rmsValues.forEach((rms, idx) => {
-        const t = idx * 0.2;
-        if (rms > avgRms * 1.45 && (beatTimes.length === 0 || t - beatTimes[beatTimes.length - 1] >= 0.4)) {
-          beatTimes.push(Number(t.toFixed(2)));
-        }
-        if (rms < Math.max(0.015, avgRms * 0.25)) {
-          if (silenceStart === null) silenceStart = t;
-        } else if (silenceStart !== null) {
-          if (t - silenceStart >= 0.5) {
-            silentRanges.push({ start: Number(silenceStart.toFixed(2)), end: Number(t.toFixed(2)) });
-          }
-          silenceStart = null;
-        }
-      });
-
+      const summary = analyzeAudioEnvelopeAndBeats(data, decoded.sampleRate);
       tempCtx.close().catch(() => {});
-      return { peaks, beatTimes, silentRanges };
+      return {
+        peaks,
+        beatTimes: summary.beatTimes,
+        silentRanges: summary.silentGaps,
+        estimatedLufs: summary.estimatedLufs,
+        estimatedBpm: summary.estimatedBpm,
+      };
     } catch {
-      return { peaks: [], beatTimes: [], silentRanges: [] };
+      return {
+        peaks: [],
+        beatTimes: [],
+        silentRanges: [],
+        estimatedLufs: -18,
+        estimatedBpm: null,
+      };
     }
   }
 

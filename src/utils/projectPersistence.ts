@@ -20,6 +20,12 @@ export const DEFAULT_PREFERENCES: StudioPreferences = {
   previewProxyScale: 1,
   batterySaver: false,
   autosaveEnabled: true,
+  autoProxyFallback: true,
+  hideMasksOnPlay: true,
+  wakeLockOnExport: true,
+  leftHandedThumbDock: false,
+  gestureCoachSeen: false,
+  tasteWeights: {},
 };
 
 export function savePreferences(prefs: StudioPreferences) {

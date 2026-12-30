@@ -27,6 +27,9 @@ import {
   VideoLayerItem,
   AudioLayerItem,
 } from '../types/editor';
+import { buildBezierSpeedRampCurve, extractFilmstripTimestamps } from '../utils/advancedVideoAlgorithms';
+import { closeTimelineRippleGaps } from '../utils/autoUxEngine';
+import { multiTrackAudio } from '../utils/audioLayerEngine';
 
 interface TimelinePanelProps {
   currentTime: number;
@@ -138,6 +141,10 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
   const [showSpeedMenu, setShowSpeedMenu] = useState(false);
   const [timelineZoom, setTimelineZoom] = useState(1);
   const [snapEnabled, setSnapEnabled] = useState(true);
+  const [tracksCollapsed, setTracksCollapsed] = useState(false);
+  const [showFilmstrip, setShowFilmstrip] = useState(true);
+  const [scrubAudioEnabled, setScrubAudioEnabled] = useState(false);
+  const lastBlipTimeRef = useRef<number>(0);
   const [hoverTime, setHoverTime] = useState<number | null>(null);
   const [editingTime, setEditingTime] = useState(false);
   const [timeInputVal, setTimeInputVal] = useState('');
@@ -145,6 +152,7 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
   const safeDuration = Math.max(0.1, duration || 1);
   const trimStart = settings.trimStart || 0;
   const trimEnd = settings.trimEnd > trimStart ? settings.trimEnd : safeDuration;
+  const filmstripStamps = useMemo(() => extractFilmstripTimestamps(safeDuration, 8), [safeDuration]);
 
   const waveformBars = useMemo(() => {
     const BAR_COUNT = Math.min(180, Math.round(96 * timelineZoom));
@@ -185,7 +193,12 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
     const rect = trackRef.current.getBoundingClientRect();
     const clickX = clientX - rect.left;
     const pct = Math.max(0, Math.min(1, clickX / rect.width));
-    onSeek(pct * safeDuration);
+    const nextSec = pct * safeDuration;
+    onSeek(nextSec);
+    if (scrubAudioEnabled && performance.now() - lastBlipTimeRef.current > 65) {
+      lastBlipTimeRef.current = performance.now();
+      multiTrackAudio.triggerScrubBlip(280 + pct * 360);
+    }
   };
 
   const handleStartTrackScrub = (clientX: number) => {
@@ -411,23 +424,42 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
             </button>
 
             {showSpeedMenu && (
-              <div className="absolute bottom-full left-0 mb-2 p-1.5 bg-neutral-900 border border-neutral-700 rounded-xl shadow-xl z-40 flex items-center gap-1 backdrop-blur-md">
-                {SPEED_OPTIONS.map((rate) => (
-                  <button
-                    key={rate}
-                    onClick={() => {
-                      onChangeSettings({ ...settings, playbackRate: rate });
-                      setShowSpeedMenu(false);
-                    }}
-                    className={`px-2 py-1 text-xs font-bold rounded-lg transition-colors ${
-                      currentRate === rate
-                        ? 'bg-amber-500 text-neutral-950'
-                        : 'text-neutral-300 hover:bg-neutral-800'
-                    }`}
-                  >
-                    {rate}x
-                  </button>
-                ))}
+              <div className="absolute bottom-full left-0 mb-2 p-2 bg-neutral-900 border border-neutral-700 rounded-xl shadow-xl z-40 flex flex-col gap-1.5 backdrop-blur-md min-w-[210px]">
+                <div className="flex items-center gap-1">
+                  {SPEED_OPTIONS.map((rate) => (
+                    <button
+                      key={rate}
+                      onClick={() => {
+                        onChangeSettings({ ...settings, playbackRate: rate, speedRampCurve: undefined });
+                        setShowSpeedMenu(false);
+                      }}
+                      className={`px-2 py-1 text-xs font-bold rounded-lg transition-colors ${
+                        currentRate === rate && !settings.speedRampCurve?.length
+                          ? 'bg-amber-500 text-neutral-950'
+                          : 'text-neutral-300 hover:bg-neutral-800'
+                      }`}
+                    >
+                      {rate}x
+                    </button>
+                  ))}
+                </div>
+                <div className="border-t border-neutral-800 pt-1.5 flex items-center gap-1 text-[10px]">
+                  {(['hero_dip', 'ramp_up', 'bullet_time'] as const).map((ramp) => (
+                    <button
+                      key={ramp}
+                      onClick={() => {
+                        onChangeSettings({
+                          ...settings,
+                          speedRampCurve: buildBezierSpeedRampCurve(safeDuration, ramp),
+                        });
+                        setShowSpeedMenu(false);
+                      }}
+                      className="flex-1 py-1 px-1.5 rounded bg-neutral-950 hover:bg-indigo-600 border border-neutral-800 text-neutral-200 font-semibold capitalize"
+                    >
+                      {ramp.replace('_', ' ')}
+                    </button>
+                  ))}
+                </div>
               </div>
             )}
           </div>
@@ -512,8 +544,63 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
           )}
         </div>
 
-        {/* Right: Snap & Timeline Zoom */}
-        <div className="hidden sm:flex items-center gap-2 text-[11px] text-neutral-400">
+        {/* Right: Filmstrip, Cross-Dissolve, Scrub SFX, Track Collapse, Snap & Zoom */}
+        <div className="hidden sm:flex items-center gap-1.5 text-[11px] text-neutral-400">
+          <button
+            onClick={() => onChangeSettings({ ...settings, crossDissolveSec: settings.crossDissolveSec ? 0 : 0.4 })}
+            className={`px-2 py-1 rounded-lg border text-[11px] font-semibold ${
+              settings.crossDissolveSec ? 'bg-cyan-950/60 border-cyan-500/60 text-cyan-200' : 'bg-neutral-950 border-neutral-800 text-neutral-400'
+            }`}
+            title="Toggle 0.4s Cross-Dissolve transition"
+          >
+            Dissolve
+          </button>
+          <button
+            onClick={() => setScrubAudioEnabled(!scrubAudioEnabled)}
+            className={`px-2 py-1 rounded-lg border text-[11px] font-semibold ${
+              scrubAudioEnabled ? 'bg-emerald-950/60 border-emerald-500/60 text-emerald-200' : 'bg-neutral-950 border-neutral-800 text-neutral-400'
+            }`}
+            title="Play audio pitch blips while scrubbing"
+          >
+            Scrub SFX
+          </button>
+          <button
+            onClick={() => setShowFilmstrip(!showFilmstrip)}
+            className={`px-2 py-1 rounded-lg border text-[11px] font-semibold ${
+              showFilmstrip ? 'bg-neutral-800 border-neutral-700 text-neutral-200' : 'bg-neutral-950 border-neutral-800 text-neutral-500'
+            }`}
+            title="Toggle ruler filmstrip ticks"
+          >
+            Strip
+          </button>
+          <button
+            onClick={() => {
+              if (texts.length > 0 && onUpdateText) {
+                closeTimelineRippleGaps(texts).forEach((t) => onUpdateText(t.id, { startTime: t.startTime, endTime: t.endTime }));
+              }
+              if (videoLayers.length > 0 && onUpdateVideoLayer) {
+                closeTimelineRippleGaps(videoLayers).forEach((v) => onUpdateVideoLayer(v.id, { startTime: v.startTime, endTime: v.endTime }));
+              }
+            }}
+            className="px-2 py-1 rounded-lg border bg-neutral-950 border-neutral-800 text-neutral-300 hover:text-white text-[11px] font-semibold"
+            title="Ripple close timeline gaps on overlay & PiP tracks"
+          >
+            Close Gaps
+          </button>
+          <button
+            onClick={() => setTimelineZoom(1)}
+            className="px-2 py-1 rounded-lg border bg-neutral-950 border-neutral-800 text-neutral-300 hover:text-white text-[11px] font-semibold"
+            title="Fit full clip width inside timeline viewport"
+          >
+            Fit
+          </button>
+          <button
+            onClick={() => setTracksCollapsed(!tracksCollapsed)}
+            className="px-2 py-1 rounded-lg border bg-neutral-950 border-neutral-800 text-neutral-300 hover:text-white text-[11px] font-semibold"
+            title="Collapse/Expand track lanes"
+          >
+            {tracksCollapsed ? 'Expand' : 'Compact'}
+          </button>
           <button
             onClick={() => setSnapEnabled(!snapEnabled)}
             className={`px-2 py-1 rounded-lg border text-[11px] font-bold flex items-center gap-1 ${
@@ -557,8 +644,17 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
           }}
           onMouseLeave={() => setHoverTime(null)}
           style={{ width: `${timelineZoom * 100}%`, minWidth: '100%' }}
-          className="relative h-28 bg-neutral-950 rounded-xl border border-neutral-800 cursor-pointer overflow-hidden group shadow-inner flex flex-col justify-between py-1.5 px-1 touch-none"
+          className={`relative ${tracksCollapsed ? 'h-16' : 'h-28'} bg-neutral-950 rounded-xl border border-neutral-800 cursor-pointer overflow-hidden group shadow-inner flex flex-col justify-between py-1.5 px-1 touch-none transition-all`}
         >
+          {/* Filmstrip Timestamp Ruler */}
+          {showFilmstrip && (
+            <div className="flex justify-between px-2 text-[9px] font-mono-numbers text-neutral-500 pointer-events-none z-5">
+              {filmstripStamps.map((st, idx) => (
+                <span key={idx}>{st.toFixed(1)}s</span>
+              ))}
+            </div>
+          )}
+
           {/* Hover Scrub Preview */}
           {hoverTime !== null && (
             <div

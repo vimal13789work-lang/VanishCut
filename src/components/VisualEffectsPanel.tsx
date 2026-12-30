@@ -33,6 +33,16 @@ export const VisualEffectsPanel: React.FC<VisualEffectsPanelProps> = ({
       cameraShake: 0,
       kenBurns: 'none',
       letterboxBars: false,
+      motionTrails: 0,
+      ghostStrobe: false,
+      glitchBlocks: 0,
+      speedLines: 0,
+      raindrops: 0,
+      bokehParticles: 0,
+      fisheye: 0,
+      tiltShift: 0,
+      duotone: false,
+      posterize12fps: false,
     });
     onChangeFilters({
       ...filters,
@@ -123,6 +133,36 @@ export const VisualEffectsPanel: React.FC<VisualEffectsPanelProps> = ({
               value={effects.halftone || 0}
               onChange={(e) => onChangeEffects({ ...effects, halftone: Number(e.target.value) })}
               className="w-full accent-pink-500"
+            />
+          </div>
+
+          <div>
+            <div className="flex justify-between mb-1">
+              <span className="text-neutral-400">Glitch Slice Blocks</span>
+              <span className="text-neutral-200 font-mono-numbers">{effects.glitchBlocks || 0}%</span>
+            </div>
+            <input
+              type="range"
+              min="0"
+              max="100"
+              value={effects.glitchBlocks || 0}
+              onChange={(e) => onChangeEffects({ ...effects, glitchBlocks: Number(e.target.value) })}
+              className="w-full accent-rose-500"
+            />
+          </div>
+
+          <div>
+            <div className="flex justify-between mb-1">
+              <span className="text-neutral-400">Motion Trail Smear</span>
+              <span className="text-neutral-200 font-mono-numbers">{effects.motionTrails || 0}%</span>
+            </div>
+            <input
+              type="range"
+              min="0"
+              max="100"
+              value={effects.motionTrails || 0}
+              onChange={(e) => onChangeEffects({ ...effects, motionTrails: Number(e.target.value) })}
+              className="w-full accent-violet-500"
             />
           </div>
         </div>
@@ -246,21 +286,40 @@ export const VisualEffectsPanel: React.FC<VisualEffectsPanelProps> = ({
                 { key: 'nightVision', label: 'Night Vision' },
                 { key: 'sketch', label: 'Ink Sketch' },
                 { key: 'invert', label: 'Color Invert' },
+                { key: 'ghostStrobe', label: 'Ghost Strobe' },
+                { key: 'speedLines', label: 'Speed Lines' },
+                { key: 'raindrops', label: 'Raindrops' },
+                { key: 'bokehParticles', label: 'Bokeh Glow' },
+                { key: 'fisheye', label: 'Fisheye Lens' },
+                { key: 'tiltShift', label: 'Tilt-Shift Blur' },
+                { key: 'duotone', label: 'Duotone Wash' },
+                { key: 'posterize12fps', label: '12fps Stutter' },
               ] as const
             ).map((t) => (
               <label
                 key={t.key}
                 className="flex items-center justify-between p-2 rounded-lg bg-neutral-950 border border-neutral-800 cursor-pointer"
               >
-                <span className="text-neutral-300 flex items-center gap-1">
-                  <Tv className="w-3 h-3 text-cyan-400" />
-                  {t.label}
+                <span className="text-neutral-300 flex items-center gap-1 truncate">
+                  <Tv className="w-3 h-3 text-cyan-400 shrink-0" />
+                  <span className="truncate">{t.label}</span>
                 </span>
                 <input
                   type="checkbox"
                   checked={Boolean(effects[t.key])}
-                  onChange={(e) => onChangeEffects({ ...effects, [t.key]: e.target.checked })}
-                  className="w-3.5 h-3.5 accent-cyan-500 cursor-pointer"
+                  onChange={(e) => {
+                    const isNumericFx =
+                      t.key === 'speedLines' ||
+                      t.key === 'raindrops' ||
+                      t.key === 'bokehParticles' ||
+                      t.key === 'fisheye' ||
+                      t.key === 'tiltShift';
+                    onChangeEffects({
+                      ...effects,
+                      [t.key]: isNumericFx ? (e.target.checked ? 55 : 0) : e.target.checked,
+                    });
+                  }}
+                  className="w-3.5 h-3.5 accent-cyan-500 cursor-pointer shrink-0"
                 />
               </label>
             ))}

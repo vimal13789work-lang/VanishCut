@@ -23,6 +23,8 @@ import {
   ArrowDown,
   ArrowLeft,
   ArrowRight,
+  Lock,
+  Unlock,
 } from 'lucide-react';
 
 interface WatermarkPanelProps {
@@ -34,6 +36,8 @@ interface WatermarkPanelProps {
   onDeleteZone: (id: string) => void;
   onDuplicateZone?: (id: string) => void;
   onSmartAutoScan?: () => void;
+  onMirrorZonesX?: () => void;
+  onClampZonesBounds?: () => void;
   onApplyPreset: (presetName: string) => void;
   currentTime: number;
   duration: number;
@@ -50,6 +54,8 @@ export const WatermarkPanel: React.FC<WatermarkPanelProps> = ({
   onDeleteZone,
   onDuplicateZone,
   onSmartAutoScan,
+  onMirrorZonesX,
+  onClampZonesBounds,
   onApplyPreset,
   currentTime,
   duration,
@@ -96,13 +102,33 @@ export const WatermarkPanel: React.FC<WatermarkPanelProps> = ({
         </div>
 
         {onSmartAutoScan && (
-          <button
-            onClick={onSmartAutoScan}
-            className="w-full mb-2.5 py-2 px-3 bg-gradient-to-r from-indigo-600/30 to-cyan-600/30 hover:from-indigo-600/50 hover:to-cyan-600/50 border border-indigo-500/40 rounded-xl text-xs font-bold text-indigo-200 flex items-center justify-center gap-1.5 transition-all"
-          >
-            <Scan className="w-3.5 h-3.5 text-cyan-300" />
-            Smart Scan Corner Logos
-          </button>
+          <div className="flex gap-1.5 mb-2.5">
+            <button
+              onClick={onSmartAutoScan}
+              className="flex-1 py-2 px-3 bg-gradient-to-r from-indigo-600/30 to-cyan-600/30 hover:from-indigo-600/50 hover:to-cyan-600/50 border border-indigo-500/40 rounded-xl text-xs font-bold text-indigo-200 flex items-center justify-center gap-1.5 transition-all"
+            >
+              <Scan className="w-3.5 h-3.5 text-cyan-300" />
+              Smart Scan Logos
+            </button>
+            {onMirrorZonesX && zones.length > 0 && (
+              <button
+                onClick={onMirrorZonesX}
+                className="px-2.5 py-2 bg-neutral-900 hover:bg-neutral-800 border border-neutral-800 rounded-xl text-xs font-semibold text-neutral-300"
+                title="Mirror all mask positions horizontally across canvas"
+              >
+                Mirror X
+              </button>
+            )}
+            {onClampZonesBounds && zones.length > 0 && (
+              <button
+                onClick={onClampZonesBounds}
+                className="px-2.5 py-2 bg-neutral-900 hover:bg-neutral-800 border border-neutral-800 rounded-xl text-xs font-semibold text-neutral-300"
+                title="Snap stray out-of-frame boxes inside canvas"
+              >
+                Clamp
+              </button>
+            )}
+          </div>
         )}
 
         <div className="grid grid-cols-3 gap-1.5">
@@ -236,6 +262,24 @@ export const WatermarkPanel: React.FC<WatermarkPanelProps> = ({
                   </div>
 
                   <div className="flex items-center gap-1 shrink-0" onClick={(e) => e.stopPropagation()}>
+                    <button
+                      onClick={() => onUpdateZone(zone.id, { isLocked: !zone.isLocked })}
+                      className="p-1 text-neutral-400 hover:text-amber-300 rounded hover:bg-neutral-700/50"
+                      title={zone.isLocked ? 'Unlock box geometry' : 'Lock box geometry'}
+                    >
+                      {zone.isLocked ? <Lock className="w-3.5 h-3.5 text-amber-400" /> : <Unlock className="w-3.5 h-3.5 text-neutral-500" />}
+                    </button>
+                    <button
+                      onClick={() => onUpdateZone(zone.id, { soloPreview: !zone.soloPreview })}
+                      className={`px-1.5 py-0.5 text-[10px] font-bold rounded border transition-colors ${
+                        zone.soloPreview
+                          ? 'bg-amber-600/30 border-amber-400 text-amber-200'
+                          : 'bg-neutral-900 border-neutral-800 text-neutral-500 hover:text-white'
+                      }`}
+                      title="Solo preview this cover zone"
+                    >
+                      S
+                    </button>
                     <button
                       onClick={() => onUpdateZone(zone.id, { isActive: !zone.isActive })}
                       className="p-1 text-neutral-400 hover:text-white rounded hover:bg-neutral-700/50"
@@ -398,6 +442,36 @@ export const WatermarkPanel: React.FC<WatermarkPanelProps> = ({
               onChange={(e) => onUpdateZone(selectedZone.id, { feather: Number(e.target.value) })}
               className="w-full accent-indigo-500 cursor-pointer"
             />
+          </div>
+
+          {/* Precision Repair Optics & Protection */}
+          <div className="bg-neutral-950/60 border border-neutral-800 rounded-lg p-2.5 flex flex-col gap-2">
+            <div className="text-[11px] font-semibold text-neutral-300">Clean-Plate Optics & Safety</div>
+            <div className="grid grid-cols-2 gap-1.5 text-[11px]">
+              {(
+                [
+                  { key: 'defringe', label: 'Halo Defringe' },
+                  { key: 'radialFeather', label: 'Radial Feather' },
+                  { key: 'alphaInversion', label: 'Alpha Unblend' },
+                  { key: 'skinGuard', label: 'Skin-Tone Guard' },
+                  { key: 'resolutionAdaptive', label: '4K/SD Scale Blur' },
+                  { key: 'temporalRepair', label: 'Temporal Median' },
+                ] as const
+              ).map((opt) => (
+                <label
+                  key={opt.key}
+                  className="flex items-center justify-between px-2 py-1.5 rounded bg-neutral-900 border border-neutral-800 cursor-pointer text-neutral-300"
+                >
+                  <span className="truncate">{opt.label}</span>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(selectedZone[opt.key])}
+                    onChange={(e) => onUpdateZone(selectedZone.id, { [opt.key]: e.target.checked })}
+                    className="w-3.5 h-3.5 accent-indigo-500 shrink-0"
+                  />
+                </label>
+              ))}
+            </div>
           </div>
 
           {selectedZone.type === 'blur' && (

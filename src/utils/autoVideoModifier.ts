@@ -13,8 +13,14 @@ import {
 import {
   buildIntelligentCleanSlatePlan,
   FrameTelemetry,
+  hammingDistanceHex,
   solveOverlayCollisions,
 } from './autoVideoAnalyzer';
+import {
+  parseNaturalLanguageRecipe,
+  spawnEvolutionaryChildSeeds,
+  summarizePipelineGuardrailReasons,
+} from './autoUxEngine';
 import { createZipBlob } from './gifEncoder';
 import { formatMarkersToChapters } from './projectPersistence';
 import { exportVideoWithEdits, renderFrameToCanvas } from './videoEngine';
@@ -715,7 +721,11 @@ export async function runBatchRemixExport({
 
   for (let i = 0; i < seeds.length; i++) {
     if (isCancelledRef.current) break;
-    const seed = seeds[i];
+    // Ensure distinct seed offsets so zero two batch exports share near-identical transforms
+    const baseSeed = seeds[i];
+    const seed = i > 0 && telemetry && hammingDistanceHex(telemetry.dHash, '0000000000000000') < 4
+      ? baseSeed + (i + 1) * 131
+      : baseSeed;
     const modified = executeAutoVideoModify(baseState, ctx, {
       seed,
       genomeId,
@@ -808,6 +818,88 @@ export async function runBatchRemixExport({
   return { zipBlob, zipFilename, manifest };
 }
 
+/**
+ * Exports simultaneous multi-aspect versions (9:16, 1:1, 16:9) of a modified project into a single ZIP bundle.
+ */
+export async function runMultiAspectRemixExport({
+  video,
+  baseName,
+  baseState,
+  ctx,
+  config,
+  onProgress,
+  isCancelledRef = { current: false },
+  autoDownload = true,
+}: {
+  video: HTMLVideoElement;
+  baseName: string;
+  baseState: EditorPipelineState;
+  ctx: AutomationExecutionContext;
+  config: AutoModifierConfig;
+  onProgress?: (info: { index: number; total: number; aspect: string; innerProgress: ExportProgress }) => void;
+  isCancelledRef?: { current: boolean };
+  autoDownload?: boolean;
+}): Promise<{ zipBlob: Blob; zipFilename: string; manifest: Record<string, unknown> }> {
+  const { buildMultiAspectOperationSets } = await import('./advancedVideoAlgorithms');
+  const aspectSets = buildMultiAspectOperationSets(['9:16', '1:1', '16:9']);
+  const modified = executeAutoVideoModify(baseState, ctx, config);
+  const files: Array<{ filename: string; blob: Blob }> = [];
+  const entries: Array<Record<string, unknown>> = [];
+
+  for (let i = 0; i < aspectSets.length; i++) {
+    if (isCancelledRef.current) break;
+    const set = aspectSets[i];
+    const aspectState = applyOperationSequence(modified.finalState, set.operations, ctx).state;
+    const rendered = await exportVideoWithEdits({
+      video,
+      zones: aspectState.zones,
+      crop: aspectState.crop,
+      filters: aspectState.filters,
+      settings: aspectState.settings,
+      effects: aspectState.effects,
+      background: aspectState.background,
+      texts: aspectState.texts,
+      subtitles: aspectState.subtitles,
+      subtitleStyle: aspectState.subtitleStyle,
+      stickers: aspectState.stickers,
+      videoLayers: aspectState.videoLayers,
+      audioLayers: aspectState.audioLayers,
+      audio: aspectState.audio,
+      config: aspectState.exportConfig,
+      onProgress: (p) =>
+        onProgress?.({ index: i, total: aspectSets.length, aspect: set.aspectRatio, innerProgress: p }),
+      isCancelledRef,
+    });
+    const ext = rendered.filename.split('.').pop() || 'webm';
+    const cleanBase = (baseName || 'clip').replace(/\.[^/.]+$/, '');
+    const outName = `${cleanBase}_${set.label}_seed${config.seed}.${ext}`;
+    files.push({ filename: outName, blob: rendered.blob });
+    entries.push({ aspectRatio: set.aspectRatio, filename: outName });
+    if (rendered.url) URL.revokeObjectURL(rendered.url);
+  }
+
+  const manifest = {
+    app: 'VanishCut Pro Multi-Aspect Pack',
+    seed: config.seed,
+    genomeId: config.genomeId,
+    generatedAt: new Date().toISOString(),
+    files: entries,
+  };
+  files.push({
+    filename: 'multi_aspect_manifest.json',
+    blob: new Blob([JSON.stringify(manifest, null, 2)], { type: 'application/json' }),
+  });
+
+  const zipBlob = await createZipBlob(files);
+  const zipFilename = `${(baseName || 'clip').replace(/\.[^/.]+$/, '')}_multi_aspect_pack.zip`;
+  if (autoDownload) {
+    const url = URL.createObjectURL(zipBlob);
+    triggerBlobDownload(url, zipFilename);
+    setTimeout(() => URL.revokeObjectURL(url), 4000);
+  }
+  return { zipBlob, zipFilename, manifest };
+}
+
 export function serializePipelinePlan(plan: SerializedPipelinePlan): string {
   return JSON.stringify(plan, null, 2);
 }
@@ -858,4 +950,63 @@ export function readAutomationUrlParams(
 
 export function buildEmptyDefaultPlan(duration = 10): EditorPipelineState {
   return createDefaultEditorState(duration);
+}
+
+/**
+ * Compiles plain English user instructions locally via parseNaturalLanguageRecipe,
+ * executes them sequentially, applies conflict guardrails, and returns explanation summaries.
+ */
+export function runNaturalLanguageAutoEdit({
+  prompt,
+  baseState,
+  ctx,
+  intensityBudget = 75,
+}: {
+  prompt: string;
+  baseState: EditorPipelineState;
+  ctx: AutomationExecutionContext;
+  intensityBudget?: number;
+}): {
+  finalState: EditorPipelineState;
+  operations: EditorOperation[];
+  summary: string[];
+  guardrailReasons: string[];
+} {
+  const compiled = parseNaturalLanguageRecipe(prompt, ctx.duration);
+  const { state } = applyOperationSequence(baseState, compiled.operations, ctx);
+  const finalState = governAndResolvePipelineState(state, ctx.duration, intensityBudget);
+  const guardrailReasons = summarizePipelineGuardrailReasons(finalState);
+  return {
+    finalState,
+    operations: compiled.operations,
+    summary: compiled.summary,
+    guardrailReasons,
+  };
+}
+
+/**
+ * Generates 4 closely related evolutionary child remix variations derived from a liked seed.
+ */
+export function executeEvolutionaryChildRemixes({
+  video,
+  baseState,
+  ctx,
+  parentConfig,
+}: {
+  video: HTMLVideoElement;
+  baseState: EditorPipelineState;
+  ctx: AutomationExecutionContext;
+  parentConfig: AutoModifierConfig;
+}): SeedMatrixTile[] {
+  const childSeeds = spawnEvolutionaryChildSeeds(parentConfig.seed, 4);
+  return renderSeedMatrixSnapshots({
+    video,
+    baseState,
+    ctx,
+    genomeId: parentConfig.genomeId,
+    intensityBudget: parentConfig.intensityBudget,
+    locks: parentConfig.locks,
+    seeds: childSeeds,
+    telemetry: parentConfig.telemetry,
+  });
 }
