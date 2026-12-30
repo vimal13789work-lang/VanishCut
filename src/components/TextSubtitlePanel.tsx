@@ -1,16 +1,14 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { SubtitleCue, SubtitleStyle, TextAnimationType, TextOverlayItem } from '../types/editor';
+import { parseSubtitleContent } from '../utils/projectPersistence';
 import {
   Type,
   Plus,
   Trash2,
   Sparkles,
-  Layers,
   FileText,
   Download,
   Upload,
-  Clock,
-  Palette,
   Eye,
   EyeOff,
 } from 'lucide-react';
@@ -66,15 +64,16 @@ export const TextSubtitlePanel: React.FC<TextSubtitlePanelProps> = ({
   duration,
 }) => {
   const [subTab, setSubTab] = useState<'text' | 'subtitles'>('text');
+  const [tapCaption, setTapCaption] = useState('');
+  const srtInputRef = useRef<HTMLInputElement>(null);
   const selectedText = texts.find((t) => t.id === selectedTextId);
 
-  // Subtitle cue operations
-  const handleAddSubtitleCue = () => {
+  const handleAddSubtitleCue = (customText?: string) => {
     const newCue: SubtitleCue = {
       id: `cue_${Date.now()}`,
       startTime: Math.max(0, currentTime),
       endTime: Math.min(duration, currentTime + 2.5),
-      text: 'New subtitle caption',
+      text: customText?.trim() || 'New subtitle caption',
     };
     onChangeSubtitles([...subtitles, newCue]);
   };
@@ -87,7 +86,27 @@ export const TextSubtitlePanel: React.FC<TextSubtitlePanelProps> = ({
     onChangeSubtitles(subtitles.filter((c) => c.id !== id));
   };
 
-  // Export SRT
+  const handleImportSRT = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const raw = await file.text();
+    const parsed = parseSubtitleContent(raw);
+    if (parsed.length > 0) {
+      onChangeSubtitles([...subtitles, ...parsed]);
+    }
+    e.target.value = '';
+  };
+
+  const handleShiftSubtitles = (deltaSec: number) => {
+    onChangeSubtitles(
+      subtitles.map((c) => ({
+        ...c,
+        startTime: Math.max(0, Number((c.startTime + deltaSec).toFixed(2))),
+        endTime: Math.min(duration, Math.max(0.2, Number((c.endTime + deltaSec).toFixed(2)))),
+      }))
+    );
+  };
+
   const handleExportSRT = () => {
     const formatSRTTime = (sec: number) => {
       const h = Math.floor(sec / 3600);
@@ -123,9 +142,7 @@ export const TextSubtitlePanel: React.FC<TextSubtitlePanelProps> = ({
         <button
           onClick={() => setSubTab('text')}
           className={`flex-1 py-1.5 text-xs font-semibold rounded-lg transition-colors flex items-center justify-center gap-1.5 ${
-            subTab === 'text'
-              ? 'bg-neutral-800 text-white shadow-sm'
-              : 'text-neutral-400 hover:text-white'
+            subTab === 'text' ? 'bg-neutral-800 text-white shadow-sm' : 'text-neutral-400 hover:text-white'
           }`}
         >
           <Type className="w-3.5 h-3.5 text-indigo-400" />
@@ -135,28 +152,24 @@ export const TextSubtitlePanel: React.FC<TextSubtitlePanelProps> = ({
         <button
           onClick={() => setSubTab('subtitles')}
           className={`flex-1 py-1.5 text-xs font-semibold rounded-lg transition-colors flex items-center justify-center gap-1.5 ${
-            subTab === 'subtitles'
-              ? 'bg-neutral-800 text-white shadow-sm'
-              : 'text-neutral-400 hover:text-white'
+            subTab === 'subtitles' ? 'bg-neutral-800 text-white shadow-sm' : 'text-neutral-400 hover:text-white'
           }`}
         >
           <FileText className="w-3.5 h-3.5 text-amber-400" />
-          <span>Subtitles & Captions ({subtitles.length})</span>
+          <span>Captions ({subtitles.length})</span>
         </button>
       </div>
 
       {subTab === 'text' ? (
         <div className="flex flex-col gap-4">
-          {/* Add Text CTA */}
           <button
             onClick={onAddText}
-            className="w-full py-2.5 px-3 bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold rounded-xl flex items-center justify-center gap-2 shadow-md shadow-indigo-950/40 transition-all hover:scale-[1.01]"
+            className="w-full py-2.5 px-3 bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold rounded-xl flex items-center justify-center gap-2 shadow-md shadow-indigo-950/40 transition-all"
           >
             <Plus className="w-4 h-4" />
             Add Text Headline / Caption
           </button>
 
-          {/* Texts List */}
           {texts.length > 0 && (
             <div className="flex flex-col gap-1.5 max-h-36 overflow-y-auto pr-1">
               {texts.map((item) => {
@@ -166,29 +179,18 @@ export const TextSubtitlePanel: React.FC<TextSubtitlePanelProps> = ({
                     key={item.id}
                     onClick={() => onSelectText(item.id)}
                     className={`flex items-center justify-between p-2 rounded-lg cursor-pointer border transition-colors ${
-                      isSelected
-                        ? 'bg-indigo-950/60 border-indigo-500 text-white'
-                        : 'bg-neutral-900/60 border-neutral-800 text-neutral-300 hover:bg-neutral-800'
+                      isSelected ? 'bg-indigo-950/60 border-indigo-500 text-white' : 'bg-neutral-900/60 border-neutral-800 text-neutral-300 hover:bg-neutral-800'
                     }`}
                   >
-                    <span className="text-xs font-medium truncate max-w-[180px]">
-                      {item.text || 'Empty Text'}
-                    </span>
+                    <span className="text-xs font-medium truncate max-w-[180px]">{item.text || 'Empty Text'}</span>
                     <div className="flex items-center gap-1 shrink-0" onClick={(e) => e.stopPropagation()}>
                       <button
                         onClick={() => onUpdateText(item.id, { isActive: !item.isActive })}
                         className="p-1 text-neutral-400 hover:text-white"
                       >
-                        {item.isActive ? (
-                          <Eye className="w-3.5 h-3.5 text-indigo-400" />
-                        ) : (
-                          <EyeOff className="w-3.5 h-3.5 text-neutral-500" />
-                        )}
+                        {item.isActive ? <Eye className="w-3.5 h-3.5 text-indigo-400" /> : <EyeOff className="w-3.5 h-3.5 text-neutral-500" />}
                       </button>
-                      <button
-                        onClick={() => onDeleteText(item.id)}
-                        className="p-1 text-neutral-400 hover:text-rose-400"
-                      >
+                      <button onClick={() => onDeleteText(item.id)} className="p-1 text-neutral-400 hover:text-rose-400">
                         <Trash2 className="w-3.5 h-3.5" />
                       </button>
                     </div>
@@ -198,7 +200,6 @@ export const TextSubtitlePanel: React.FC<TextSubtitlePanelProps> = ({
             </div>
           )}
 
-          {/* Selected Text Inspector */}
           {selectedText ? (
             <div className="bg-neutral-900/40 border border-neutral-800 rounded-xl p-3.5 flex flex-col gap-3">
               <div>
@@ -211,7 +212,6 @@ export const TextSubtitlePanel: React.FC<TextSubtitlePanelProps> = ({
                 />
               </div>
 
-              {/* Typography Font Family */}
               <div>
                 <label className="text-xs text-neutral-400 block mb-1">Font Family</label>
                 <select
@@ -227,7 +227,6 @@ export const TextSubtitlePanel: React.FC<TextSubtitlePanelProps> = ({
                 </select>
               </div>
 
-              {/* Font Size & Weight */}
               <div className="grid grid-cols-2 gap-2 text-xs">
                 <div>
                   <div className="flex justify-between mb-1">
@@ -239,38 +238,79 @@ export const TextSubtitlePanel: React.FC<TextSubtitlePanelProps> = ({
                     min="10"
                     max="60"
                     value={selectedText.fontSize}
-                    onChange={(e) =>
-                      onUpdateText(selectedText.id, { fontSize: Number(e.target.value) })
-                    }
+                    onChange={(e) => onUpdateText(selectedText.id, { fontSize: Number(e.target.value) })}
                     className="w-full accent-indigo-500"
                   />
                 </div>
                 <div>
-                  <label className="text-neutral-400 block mb-1">Style Weight</label>
-                  <select
-                    value={selectedText.fontWeight}
-                    onChange={(e) =>
-                      onUpdateText(selectedText.id, {
-                        fontWeight: e.target.value as 'normal' | 'bold' | '900',
-                      })
-                    }
-                    className="w-full bg-neutral-950 border border-neutral-800 rounded px-2 py-1 text-white"
-                  >
-                    <option value="normal">Normal 400</option>
-                    <option value="bold">Bold 700</option>
-                    <option value="900">Black Heavy 900</option>
-                  </select>
+                  <div className="flex justify-between mb-1">
+                    <span className="text-neutral-400">Rotation</span>
+                    <span className="text-white font-mono-numbers">{selectedText.rotation || 0}°</span>
+                  </div>
+                  <input
+                    type="range"
+                    min="-180"
+                    max="180"
+                    value={selectedText.rotation || 0}
+                    onChange={(e) => onUpdateText(selectedText.id, { rotation: Number(e.target.value) })}
+                    className="w-full accent-indigo-500"
+                  />
                 </div>
               </div>
 
-              {/* Colors: Text, Stroke, Glow */}
-              <div className="grid grid-cols-3 gap-2 text-xs">
+              <div className="grid grid-cols-2 gap-2 text-xs">
                 <div>
-                  <label className="text-neutral-400 block mb-1">Color</label>
+                  <div className="flex justify-between mb-1">
+                    <span className="text-neutral-400">Letter Spacing</span>
+                    <span className="text-white font-mono-numbers">{selectedText.letterSpacing || 0}px</span>
+                  </div>
+                  <input
+                    type="range"
+                    min="-2"
+                    max="18"
+                    value={selectedText.letterSpacing || 0}
+                    onChange={(e) => onUpdateText(selectedText.id, { letterSpacing: Number(e.target.value) })}
+                    className="w-full accent-indigo-500"
+                  />
+                </div>
+
+                <div>
+                  <label className="text-neutral-400 block mb-1">Case Style</label>
+                  <div className="grid grid-cols-3 gap-1">
+                    {(['none', 'upper', 'lower'] as const).map((c) => (
+                      <button
+                        key={c}
+                        onClick={() => onUpdateText(selectedText.id, { caseTransform: c })}
+                        className={`py-1 rounded text-[10px] font-bold border ${
+                          (selectedText.caseTransform || 'none') === c
+                            ? 'bg-indigo-600 text-white border-indigo-400'
+                            : 'bg-neutral-950 text-neutral-400 border-neutral-800'
+                        }`}
+                      >
+                        {c === 'none' ? 'Aa' : c === 'upper' ? 'AA' : 'aa'}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              {/* Colors: Fill, Gradient Tip, Outline, Neon Glow */}
+              <div className="grid grid-cols-4 gap-1.5 text-[11px]">
+                <div>
+                  <label className="text-neutral-400 block mb-1">Fill</label>
                   <input
                     type="color"
                     value={selectedText.color.startsWith('#') ? selectedText.color : '#ffffff'}
                     onChange={(e) => onUpdateText(selectedText.id, { color: e.target.value })}
+                    className="w-full h-7 rounded border border-neutral-800 bg-transparent cursor-pointer"
+                  />
+                </div>
+                <div>
+                  <label className="text-neutral-400 block mb-1">Gradient</label>
+                  <input
+                    type="color"
+                    value={selectedText.gradientColor?.startsWith('#') ? selectedText.gradientColor : selectedText.color}
+                    onChange={(e) => onUpdateText(selectedText.id, { gradientColor: e.target.value })}
                     className="w-full h-7 rounded border border-neutral-800 bg-transparent cursor-pointer"
                   />
                 </div>
@@ -289,22 +329,16 @@ export const TextSubtitlePanel: React.FC<TextSubtitlePanelProps> = ({
                   />
                 </div>
                 <div>
-                  <label className="text-neutral-400 block mb-1">Neon Glow</label>
+                  <label className="text-neutral-400 block mb-1">Glow</label>
                   <input
                     type="color"
                     value={selectedText.glowColor?.startsWith('#') ? selectedText.glowColor : '#6366f1'}
-                    onChange={(e) =>
-                      onUpdateText(selectedText.id, {
-                        glowColor: e.target.value,
-                        glowBlur: 14,
-                      })
-                    }
+                    onChange={(e) => onUpdateText(selectedText.id, { glowColor: e.target.value, glowBlur: 14 })}
                     className="w-full h-7 rounded border border-neutral-800 bg-transparent cursor-pointer"
                   />
                 </div>
               </div>
 
-              {/* Animations */}
               <div>
                 <label className="text-xs text-neutral-400 block mb-1 flex items-center gap-1">
                   <Sparkles className="w-3 h-3 text-indigo-400" />
@@ -331,28 +365,24 @@ export const TextSubtitlePanel: React.FC<TextSubtitlePanelProps> = ({
         </div>
       ) : (
         /* Subtitles & Captions Tab */
-        <div className="flex flex-col gap-4">
-          {/* Subtitle Enable & Preset */}
+        <div className="flex flex-col gap-3.5">
           <div className="bg-neutral-900/60 border border-neutral-800 p-3 rounded-xl flex flex-col gap-3">
             <div className="flex items-center justify-between">
-              <span className="text-xs font-semibold text-neutral-200">
-                Display Captions On Video
-              </span>
+              <span className="text-xs font-semibold text-neutral-200">Display Captions On Video</span>
               <input
                 type="checkbox"
                 checked={subtitleStyle.enabled}
-                onChange={(e) =>
-                  onChangeSubtitleStyle({ ...subtitleStyle, enabled: e.target.checked })
-                }
+                onChange={(e) => onChangeSubtitleStyle({ ...subtitleStyle, enabled: e.target.checked })}
                 className="w-4 h-4 accent-amber-500 cursor-pointer"
               />
             </div>
 
             <div>
               <label className="text-xs text-neutral-400 block mb-1.5">Caption Preset Style</label>
-              <div className="grid grid-cols-3 gap-1.5">
+              <div className="grid grid-cols-2 gap-1.5">
                 {[
                   { id: 'mrbeast', label: 'MrBeast Yellow' },
+                  { id: 'karaoke', label: 'Karaoke Indigo' },
                   { id: 'clean', label: 'Clean Capsule' },
                   { id: 'cinema', label: 'Cinema Classic' },
                 ].map((s) => (
@@ -361,7 +391,7 @@ export const TextSubtitlePanel: React.FC<TextSubtitlePanelProps> = ({
                     onClick={() =>
                       onChangeSubtitleStyle({
                         ...subtitleStyle,
-                        stylePreset: s.id as 'mrbeast' | 'clean' | 'cinema',
+                        stylePreset: s.id as SubtitleStyle['stylePreset'],
                       })
                     }
                     className={`py-1.5 text-xs rounded-lg transition-colors border ${
@@ -394,7 +424,6 @@ export const TextSubtitlePanel: React.FC<TextSubtitlePanelProps> = ({
                   <option value="top">Top Header</option>
                 </select>
               </div>
-
               <div>
                 <div className="flex justify-between mb-1">
                   <span className="text-neutral-400">Size</span>
@@ -405,52 +434,95 @@ export const TextSubtitlePanel: React.FC<TextSubtitlePanelProps> = ({
                   min="12"
                   max="40"
                   value={subtitleStyle.fontSize}
-                  onChange={(e) =>
-                    onChangeSubtitleStyle({
-                      ...subtitleStyle,
-                      fontSize: Number(e.target.value),
-                    })
-                  }
+                  onChange={(e) => onChangeSubtitleStyle({ ...subtitleStyle, fontSize: Number(e.target.value) })}
                   className="w-full accent-amber-500"
                 />
               </div>
             </div>
           </div>
 
-          {/* Subtitle Cue List & Actions */}
-          <div className="flex items-center gap-2">
+          {/* Tap-to-Sync Fast Caption Entry */}
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (tapCaption.trim()) {
+                handleAddSubtitleCue(tapCaption);
+                setTapCaption('');
+              }
+            }}
+            className="flex items-center gap-1.5"
+          >
+            <input
+              type="text"
+              value={tapCaption}
+              onChange={(e) => setTapCaption(e.target.value)}
+              placeholder={`Tap-to-Sync at ${currentTime.toFixed(1)}s + Enter`}
+              className="flex-1 bg-neutral-950 border border-neutral-800 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-amber-500"
+            />
             <button
-              onClick={handleAddSubtitleCue}
-              className="flex-1 py-2 px-3 bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold rounded-xl flex items-center justify-center gap-1.5 transition-colors shadow"
+              type="submit"
+              className="py-2 px-3 bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold rounded-xl shrink-0"
+            >
+              Stamp
+            </button>
+          </form>
+
+          {/* Import / Export / Batch Timing Offset */}
+          <div className="flex items-center gap-1.5 flex-wrap">
+            <button
+              onClick={() => handleAddSubtitleCue()}
+              className="flex-1 py-2 px-2.5 bg-neutral-900 hover:bg-neutral-800 border border-neutral-800 text-amber-300 text-xs font-semibold rounded-xl flex items-center justify-center gap-1"
             >
               <Plus className="w-3.5 h-3.5" />
-              Add Cue at Current Time
+              + Cue
             </button>
+            <button
+              onClick={() => srtInputRef.current?.click()}
+              className="py-2 px-2.5 bg-neutral-900 hover:bg-neutral-800 border border-neutral-800 text-cyan-300 text-xs font-semibold rounded-xl flex items-center gap-1"
+              title="Import .SRT or .VTT subtitle file"
+            >
+              <Upload className="w-3.5 h-3.5" />
+              Import SRT
+            </button>
+            <input ref={srtInputRef} type="file" accept=".srt,.vtt" onChange={handleImportSRT} className="hidden" />
             <button
               onClick={handleExportSRT}
               disabled={subtitles.length === 0}
-              className="py-2 px-3 bg-neutral-900 hover:bg-neutral-800 border border-neutral-800 text-neutral-300 text-xs font-medium rounded-xl flex items-center gap-1.5 transition-colors disabled:opacity-40"
-              title="Download SRT file"
+              className="py-2 px-2.5 bg-neutral-900 hover:bg-neutral-800 border border-neutral-800 text-neutral-300 text-xs font-semibold rounded-xl flex items-center gap-1 disabled:opacity-40"
             >
               <Download className="w-3.5 h-3.5" />
               SRT
             </button>
           </div>
 
-          <div className="flex flex-col gap-2 max-h-56 overflow-y-auto pr-1">
+          {subtitles.length > 0 && (
+            <div className="flex items-center justify-between text-[11px] bg-neutral-950 border border-neutral-800 rounded-lg px-2.5 py-1.5">
+              <span className="text-neutral-400">Batch Shift All Cues:</span>
+              <div className="flex gap-1">
+                <button
+                  onClick={() => handleShiftSubtitles(-0.5)}
+                  className="px-2 py-0.5 bg-neutral-800 hover:bg-neutral-700 rounded text-white font-mono"
+                >
+                  -0.5s
+                </button>
+                <button
+                  onClick={() => handleShiftSubtitles(0.5)}
+                  className="px-2 py-0.5 bg-neutral-800 hover:bg-neutral-700 rounded text-white font-mono"
+                >
+                  +0.5s
+                </button>
+              </div>
+            </div>
+          )}
+
+          <div className="flex flex-col gap-2 max-h-52 overflow-y-auto pr-1">
             {subtitles.map((cue, idx) => (
-              <div
-                key={cue.id}
-                className="bg-neutral-900/60 border border-neutral-800 rounded-xl p-2.5 flex flex-col gap-1.5"
-              >
+              <div key={cue.id} className="bg-neutral-900/60 border border-neutral-800 rounded-xl p-2.5 flex flex-col gap-1.5">
                 <div className="flex items-center justify-between text-xs">
                   <span className="text-amber-400 font-mono-numbers font-semibold">
-                    #{idx + 1} ({cue.startTime.toFixed(1)}s - {cue.endTime.toFixed(1)}s)
+                    #{idx + 1} ({cue.startTime.toFixed(1)}s – {cue.endTime.toFixed(1)}s)
                   </span>
-                  <button
-                    onClick={() => handleDeleteSubtitleCue(cue.id)}
-                    className="text-neutral-500 hover:text-rose-400"
-                  >
+                  <button onClick={() => handleDeleteSubtitleCue(cue.id)} className="text-neutral-500 hover:text-rose-400">
                     <Trash2 className="w-3 h-3" />
                   </button>
                 </div>

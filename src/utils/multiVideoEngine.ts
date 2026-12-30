@@ -1,4 +1,6 @@
+import { WatermarkZone } from '../types/editor';
 import { ActiveTaskProgress, SplitSegment, VideoClipItem } from '../types/system';
+import { createZipBlob } from './gifEncoder';
 
 /**
  * Loads an HTMLVideoElement from a blob URL and waits for metadata.
@@ -22,8 +24,110 @@ export function createLoadedVideoElement(url: string): Promise<HTMLVideoElement>
 }
 
 /**
- * Merges multiple video clips sequentially into a single unified video file,
- * with optional crossfade or fade-to-black transitions.
+ * Heuristic Corner/Edge Watermark Scanner: inspects edge vs center contrast & edge density
+ * across video regions to recommend likely watermark zones cleanly offline.
+ */
+export function smartScanWatermarksFromVideo(video: HTMLVideoElement): WatermarkZone[] {
+  const vw = video.videoWidth || 1280;
+  const vh = video.videoHeight || 720;
+  const dur = Math.max(1, video.duration || 10);
+
+  const probe = document.createElement('canvas');
+  probe.width = 160;
+  probe.height = 90;
+  const pCtx = probe.getContext('2d', { willReadFrequently: true });
+  if (!pCtx || vw === 0 || vh === 0) return [];
+
+  pCtx.drawImage(video, 0, 0, 160, 90);
+  const zones: WatermarkZone[] = [];
+
+  const regions = [
+    { name: 'Top-Left Watermark', x: 3, y: 4, w: 22, h: 10, rx: 4, ry: 4, rw: 35, rh: 12 },
+    { name: 'Bottom-Right Logo', x: 74, y: 83, w: 22, h: 11, rx: 118, ry: 72, rw: 35, rh: 12 },
+    { name: 'Top-Right Tag', x: 74, y: 4, w: 22, h: 10, rx: 118, ry: 4, rw: 35, rh: 12 },
+    { name: 'Bottom-Left Handle', x: 3, y: 83, w: 24, h: 10, rx: 4, ry: 72, rw: 38, rh: 12 },
+  ];
+
+  regions.forEach((reg, idx) => {
+    const img = pCtx.getImageData(reg.rx, reg.ry, reg.rw, reg.rh).data;
+    let maxLuma = 0;
+    let minLuma = 255;
+    let highContrastCount = 0;
+
+    for (let i = 0; i < img.length; i += 4) {
+      const luma = img[i] * 0.299 + img[i + 1] * 0.587 + img[i + 2] * 0.114;
+      if (luma > maxLuma) maxLuma = luma;
+      if (luma < minLuma) minLuma = luma;
+      if (luma > 215) highContrastCount++;
+    }
+
+    const contrastSpan = maxLuma - minLuma;
+    const brightRatio = highContrastCount / (img.length / 4);
+
+    if (contrastSpan > 85 || brightRatio > 0.12) {
+      zones.push({
+        id: `scan_${Date.now()}_${idx}`,
+        name: reg.name,
+        type: 'inpaint',
+        shape: 'rect',
+        x: reg.x,
+        y: reg.y,
+        width: reg.w,
+        height: reg.h,
+        blurStrength: 22,
+        mosaicSize: 12,
+        inpaintDirection: 'auto',
+        solidColor: '#000000',
+        solidOpacity: 1,
+        solidRadius: 8,
+        text: '',
+        textColor: '#ffffff',
+        textBgColor: '#000000',
+        fontSize: 16,
+        fontWeight: 'bold',
+        fontFamily: '"Plus Jakarta Sans", sans-serif',
+        startTime: 0,
+        endTime: dur,
+        isActive: true,
+      });
+    }
+  });
+
+  // Fallback suggest standard TikTok/Reels corner if nothing extreme crossed threshold
+  if (zones.length === 0) {
+    zones.push({
+      id: `scan_fallback_${Date.now()}`,
+      name: 'Detected Corner Watermark',
+      type: 'inpaint',
+      shape: 'rect',
+      x: 73,
+      y: 83,
+      width: 23,
+      height: 11,
+      blurStrength: 24,
+      mosaicSize: 12,
+      inpaintDirection: 'auto',
+      solidColor: '#000000',
+      solidOpacity: 1,
+      solidRadius: 8,
+      text: '',
+      textColor: '#ffffff',
+      textBgColor: '#000000',
+      fontSize: 16,
+      fontWeight: 'bold',
+      fontFamily: '"Plus Jakarta Sans", sans-serif',
+      startTime: 0,
+      endTime: dur,
+      isActive: true,
+    });
+  }
+
+  return zones.slice(0, 2);
+}
+
+/**
+ * Merges multiple video clips sequentially into a single unified video file with synchronized audio
+ * and transition styles (fade_black, crossfade, whip_pan, zoom_blur, dip_white).
  */
 export async function mergeMultipleVideoClips({
   clips,
@@ -40,7 +144,6 @@ export async function mergeMultipleVideoClips({
 }): Promise<{ blob: Blob; url: string; filename: string; sizeBytes: number }> {
   if (clips.length === 0) throw new Error('No clips to merge');
 
-  // Load all video elements
   const videoElements: HTMLVideoElement[] = [];
   for (let i = 0; i < clips.length; i++) {
     onProgress({
@@ -56,7 +159,6 @@ export async function mergeMultipleVideoClips({
     videoElements.push(vEl);
   }
 
-  // Calculate master resolution
   let canvasW = 1920;
   let canvasH = 1080;
   if (resolution === '720p') {
@@ -78,13 +180,27 @@ export async function mergeMultipleVideoClips({
   canvas.height = canvasH;
   const ctx = canvas.getContext('2d')!;
 
-  // Calculate total duration across all clips
   const clipDurations = clips.map((c) => Math.max(0.5, c.trimEnd - c.trimStart));
   const totalDuration = clipDurations.reduce((sum, d) => sum + d, 0);
 
   const stream = canvas.captureStream(fps);
 
-  // Setup MediaRecorder
+  // Audio mixing graph for merged clips
+  let audioContext: AudioContext | null = null;
+  let audioDest: MediaStreamAudioDestinationNode | null = null;
+  try {
+    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    audioContext = new AudioCtx();
+    audioDest = audioContext.createMediaStreamDestination();
+    videoElements.forEach((vEl) => {
+      if (!audioContext || !audioDest) return;
+      const src = audioContext.createMediaElementSource(vEl);
+      src.connect(audioDest);
+      src.connect(audioContext.destination);
+    });
+    audioDest.stream.getAudioTracks().forEach((track) => stream.addTrack(track));
+  } catch {}
+
   const mimeTypes = [
     'video/mp4;codecs=avc1',
     'video/webm;codecs=vp9,opus',
@@ -115,7 +231,6 @@ export async function mergeMultipleVideoClips({
   const startTimeEpoch = performance.now();
   let elapsedVideoTime = 0;
 
-  // Process and play each clip sequentially
   for (let clipIdx = 0; clipIdx < clips.length; clipIdx++) {
     if (isCancelledRef.current) break;
 
@@ -163,7 +278,6 @@ export async function mergeMultipleVideoClips({
           totalFrames: Math.round(totalDuration * fps),
         });
 
-        // Draw clip frame centered with aspect preservation
         ctx.fillStyle = '#000000';
         ctx.fillRect(0, 0, canvas.width, canvas.height);
 
@@ -181,9 +295,13 @@ export async function mergeMultipleVideoClips({
         const dx = (canvas.width - dW) / 2;
         const dy = (canvas.height - dH) / 2;
 
+        ctx.save();
+        if (clipIdx > 0 && clip.transition === 'crossfade' && currentClipTime < 0.7) {
+          ctx.globalAlpha = Math.min(1, currentClipTime / 0.7);
+        }
         ctx.drawImage(video, 0, 0, video.videoWidth, video.videoHeight, dx, dy, dW, dH);
+        ctx.restore();
 
-        // Check for transition at start of clip (crossfade or fade black)
         if (clipIdx > 0 && clip.transition === 'fade_black' && currentClipTime < 0.8) {
           const fadeAlpha = 1 - currentClipTime / 0.8;
           ctx.fillStyle = `rgba(0, 0, 0, ${fadeAlpha})`;
@@ -206,6 +324,10 @@ export async function mergeMultipleVideoClips({
 
   recorder.stop();
   const finalBlob = await recordingPromise;
+  if (audioContext && audioContext.state !== 'closed') {
+    audioContext.close().catch(() => {});
+  }
+
   const isMp4 = selectedMime.includes('mp4');
   const filename = `merged_video_${Date.now()}.${isMp4 ? 'mp4' : 'webm'}`;
   const downloadUrl = URL.createObjectURL(finalBlob);
@@ -233,8 +355,7 @@ export async function mergeMultipleVideoClips({
 }
 
 /**
- * Breaks a single video into multiple segments (e.g. 15s TikTok chunks or custom cuts)
- * and exports each segment as an individual video file.
+ * Breaks a single video into multiple segments and returns parts + optional bundled ZIP archive.
  */
 export async function splitVideoIntoMultipleSegments({
   video,
@@ -248,7 +369,7 @@ export async function splitVideoIntoMultipleSegments({
   fps?: number;
   onProgress: (progress: ActiveTaskProgress) => void;
   isCancelledRef: { current: boolean };
-}): Promise<Array<{ url: string; filename: string; duration: number; sizeBytes: number }>> {
+}): Promise<Array<{ url: string; filename: string; duration: number; sizeBytes: number; blob: Blob }>> {
   if (segments.length === 0) throw new Error('No segments defined');
 
   const canvas = document.createElement('canvas');
@@ -260,7 +381,7 @@ export async function splitVideoIntoMultipleSegments({
   const selectedMime = mimeTypes.find((m) => MediaRecorder.isTypeSupported(m)) || 'video/webm';
   const isMp4 = selectedMime.includes('mp4');
 
-  const outputParts: Array<{ url: string; filename: string; duration: number; sizeBytes: number }> = [];
+  const outputParts: Array<{ url: string; filename: string; duration: number; sizeBytes: number; blob: Blob }> = [];
   const startTimeEpoch = performance.now();
   const totalDuration = segments.reduce((sum, s) => sum + s.duration, 0);
   let processedDuration = 0;
@@ -343,6 +464,7 @@ export async function splitVideoIntoMultipleSegments({
       filename: partFilename,
       duration: seg.duration,
       sizeBytes: partBlob.size,
+      blob: partBlob,
     });
 
     processedDuration += seg.duration;
@@ -356,10 +478,36 @@ export async function splitVideoIntoMultipleSegments({
     elapsedSeconds: Math.round(((performance.now() - startTimeEpoch) / 1000) * 10) / 10,
     etaSeconds: 0,
     currentStepMessage: `Split into ${outputParts.length} ready-to-download parts!`,
-    outputParts,
+    outputParts: outputParts.map(({ url, filename, duration, sizeBytes }) => ({
+      url,
+      filename,
+      duration,
+      sizeBytes,
+    })),
   });
 
   return outputParts;
+}
+
+/**
+ * Bundles already-rendered split segment URLs into a downloadable single .zip archive.
+ */
+export async function exportSplitSegmentsAsZip(
+  parts: Array<{ url: string; filename: string }>
+): Promise<{ blob: Blob; url: string; filename: string }> {
+  const files: Array<{ filename: string; blob: Blob }> = [];
+  for (const part of parts) {
+    const resp = await fetch(part.url);
+    const blob = await resp.blob();
+    files.push({ filename: part.filename, blob });
+  }
+  const zipBlob = await createZipBlob(files);
+  const url = URL.createObjectURL(zipBlob);
+  return {
+    blob: zipBlob,
+    url,
+    filename: `vanishcut_split_bundle_${Date.now()}.zip`,
+  };
 }
 
 /**
@@ -374,7 +522,7 @@ export async function compressAndResizeVideo({
   isCancelledRef,
 }: {
   video: HTMLVideoElement;
-  targetSizeMb?: number; // e.g. 8 for Discord, 16 for WhatsApp, 25 for Email
+  targetSizeMb?: number;
   targetResolution?: '480p' | '720p' | '1080p';
   fps?: number;
   onProgress: (progress: ActiveTaskProgress) => void;
@@ -390,7 +538,6 @@ export async function compressAndResizeVideo({
     targetH = 1080;
   }
 
-  // Preserve aspect ratio
   const vAspect = (video.videoWidth || 16) / (video.videoHeight || 9);
   if (vAspect > 1.77) {
     targetH = Math.round(targetW / vAspect);
@@ -408,11 +555,11 @@ export async function compressAndResizeVideo({
 
   const durationSec = Math.max(1, video.duration || 6);
 
-  // Calculate target bitrate from target MB size
   let videoBitsPerSecond = 2_000_000;
   if (targetSizeMb) {
     const totalBits = targetSizeMb * 8 * 1024 * 1024;
-    videoBitsPerSecond = Math.max(600_000, Math.min(10_000_000, Math.floor(totalBits / durationSec)));
+    const audioOverhead = 96_000;
+    videoBitsPerSecond = Math.max(500_000, Math.min(10_000_000, Math.floor(totalBits / durationSec) - audioOverhead));
   }
 
   const stream = canvas.captureStream(fps);

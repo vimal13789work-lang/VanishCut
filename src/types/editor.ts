@@ -83,6 +83,12 @@ export interface TextOverlayItem {
   backgroundColor?: string;
   backgroundRadius?: number;
   animation?: TextAnimationType;
+  rotation?: number;
+  letterSpacing?: number;
+  textAlign?: 'left' | 'center' | 'right';
+  gradientColor?: string;
+  caseTransform?: 'none' | 'upper' | 'lower';
+  curvedRadius?: number;
   startTime: number;
   endTime: number;
   isActive: boolean;
@@ -119,6 +125,9 @@ export interface StickerOverlayItem {
   height: number;
   rotation?: number;
   opacity?: number;
+  flipHorizontal?: boolean;
+  flipVertical?: boolean;
+  hasShadow?: boolean;
   startTime: number;
   endTime: number;
   isActive: boolean;
@@ -178,6 +187,11 @@ export interface VideoFilters {
   temperature: number; // -50 (cool) to +50 (warm)
   tint: number; // -50 (green) to +50 (magenta)
   vibrance: number; // -50 to +50
+  exposure?: number; // -50 to +50
+  fade?: number; // 0 to 50 (matte blacks)
+  sharpen?: number; // 0 to 100
+  lutName?: string;
+  lutIntensity?: number; // 0 to 100
 }
 
 export interface VisualEffects {
@@ -187,6 +201,16 @@ export interface VisualEffects {
   scanlines: boolean;
   bloom: number; // 0 to 20
   invert: boolean;
+  vhsTracking?: boolean;
+  halftone?: number; // 0 to 100
+  sketch?: boolean;
+  thermal?: boolean;
+  nightVision?: boolean;
+  kaleidoscope?: number; // 0, 2, 4
+  lightLeak?: number; // 0 to 100
+  cameraShake?: number; // 0 to 100
+  kenBurns?: 'none' | 'zoom_in' | 'zoom_out' | 'pan_right';
+  letterboxBars?: boolean;
 }
 
 export interface AudioSettings {
@@ -194,9 +218,13 @@ export interface AudioSettings {
   isMuted: boolean;
   fadeInDuration: number; // 0 to 3s
   fadeOutDuration: number; // 0 to 3s
-  eqPreset: 'flat' | 'bass_boost' | 'vocal_boost' | 'treble_boost' | 'lofi_radio';
+  eqPreset: 'flat' | 'bass_boost' | 'vocal_boost' | 'treble_boost' | 'lofi_radio' | 'podcast_clean';
   bgMusicType: 'none' | 'lofi_chill' | 'synthwave_beat' | 'ambient_space';
   bgMusicVolume: number; // 0 to 1
+  reverbMix?: number; // 0 to 1
+  pan?: number; // -1 to 1
+  compressorEnabled?: boolean;
+  autoDucking?: boolean;
 }
 
 export interface VideoSettings {
@@ -257,6 +285,9 @@ export interface ProjectState {
   subtitles: SubtitleCue[];
   subtitleStyle: SubtitleStyle;
   stickers: StickerOverlayItem[];
+  videoLayers?: VideoLayerItem[];
+  audioLayers?: AudioLayerItem[];
+  markers?: TimelineMarker[];
 }
 
 export type MacroCategory = 'social' | 'cinematic' | 'privacy' | 'audio' | 'creative' | 'utility';
@@ -343,6 +374,14 @@ export interface VideoLayerItem {
   borderColor: string;
   hasShadow: boolean;
   isActive: boolean;
+  maskShape?: 'rect' | 'circle' | 'squircle' | 'pill';
+  rotation?: number; // -180 to 180
+  playbackRate?: number; // 0.25 to 3
+  flipHorizontal?: boolean;
+  flipVertical?: boolean;
+  chromaKeyEnabled?: boolean;
+  chromaKeyColor?: string;
+  chromaKeyTolerance?: number;
 }
 
 export interface AudioLayerItem {
@@ -350,7 +389,18 @@ export interface AudioLayerItem {
   name: string;
   type: 'bgm' | 'sfx' | 'voiceover' | 'ambient';
   url?: string;
-  presetMusic?: 'lofi_chill' | 'synthwave_retro' | 'cinematic_epic' | 'corporate_upbeat' | 'ambient_space';
+  presetMusic?:
+    | 'lofi_chill'
+    | 'synthwave_retro'
+    | 'cinematic_epic'
+    | 'corporate_upbeat'
+    | 'ambient_space'
+    | 'trap_beat'
+    | 'sfx_whoosh'
+    | 'sfx_pop'
+    | 'sfx_ding'
+    | 'sfx_bass_drop'
+    | 'sfx_glitch';
   startTime: number;
   endTime: number;
   volume: number; // 0 to 2
@@ -360,5 +410,27 @@ export interface AudioLayerItem {
   fadeOut: number; // seconds
   loop: boolean;
   isActive: boolean;
+  pan?: number; // -1 to 1
+  waveformPeaks?: number[];
+}
+
+export type CanvasGridType = 'none' | 'thirds' | 'golden' | 'crosshair';
+export type SafeZonePlatform = 'none' | 'tiktok' | 'reels' | 'shorts' | 'broadcast';
+
+export interface StudioPreferences {
+  accentColor: 'indigo' | 'cyan' | 'emerald' | 'rose' | 'amber';
+  uiDensity: 'comfortable' | 'compact';
+  reducedMotion: boolean;
+  colorblindSafe: boolean;
+  dyslexiaFont: boolean;
+  largeTouchTargets: boolean;
+  highContrast: boolean;
+  keymapPreset: 'vanishcut' | 'premiere' | 'capcut';
+  defaultHandle: string;
+  gridType: CanvasGridType;
+  safeZone: SafeZonePlatform;
+  previewProxyScale: 1 | 0.5;
+  batterySaver: boolean;
+  autosaveEnabled: boolean;
 }
 

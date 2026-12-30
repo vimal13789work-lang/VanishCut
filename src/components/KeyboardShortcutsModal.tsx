@@ -44,8 +44,12 @@ const SHORTCUTS: ShortcutItem[] = [
 
   // Editing & Trimming
   { keys: ['S'], description: 'Split video at current playhead position', category: 'Editing & Trimming' },
+  { keys: ['Ctrl', 'B'], description: 'Split video at playhead (CapCut mode)', category: 'Editing & Trimming' },
   { keys: ['I'], description: 'Set In-Point (Trim Start) to current playhead', category: 'Editing & Trimming' },
   { keys: ['O'], description: 'Set Out-Point (Trim End) to current playhead', category: 'Editing & Trimming' },
+  { keys: ['Q'], description: 'Ripple trim start edge to playhead', category: 'Editing & Trimming' },
+  { keys: ['W'], description: 'Ripple trim end edge to playhead', category: 'Editing & Trimming' },
+  { keys: ['F'], description: 'Drop timeline chapter marker flag at playhead', category: 'Editing & Trimming' },
   { keys: ['Delete'], description: 'Delete selected watermark zone or overlay layer', category: 'Editing & Trimming' },
   { keys: ['Backspace'], description: 'Delete selected watermark zone or overlay layer', category: 'Editing & Trimming' },
   { keys: ['Ctrl', 'D'], description: 'Duplicate currently selected watermark box', category: 'Editing & Trimming' },
@@ -61,6 +65,7 @@ const SHORTCUTS: ShortcutItem[] = [
 
   // Project & App
   { keys: ['Ctrl', 'K'], description: 'Open Quick Command Palette (80+ 1-click actions & presets)', category: 'Project & App' },
+  { keys: ['Ctrl', ','], description: 'Open Studio Preferences, 9 Themes & Offline Cache', category: 'Project & App' },
   { keys: ['Shift', 'M'], description: 'Open 1-Click Video Recipes & Macros', category: 'Project & App' },
   { keys: ['U'], description: 'Open Upload / Replace Video dialog', category: 'Project & App' },
   { keys: ['E'], description: 'Open Export Video modal', category: 'Project & App' },

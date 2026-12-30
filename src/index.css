@@ -1,6 +1,16 @@
 @import "tailwindcss";
 @custom-variant dark (&:where(.dark, .dark *));
 
+:root {
+  --vc-bg: #0a0a0a;
+  --vc-surface: #141416;
+  --vc-surface-2: #1e1e24;
+  --vc-border: #26262c;
+  --vc-text: #f5f5f5;
+  --vc-muted: #a3a3a3;
+  --vc-accent: #6366f1;
+}
+
 @layer utilities {
   .font-mono-numbers {
     font-family: 'JetBrains Mono', monospace;
@@ -25,21 +35,105 @@ html, body {
   touch-action: manipulation;
   -webkit-tap-highlight-color: transparent;
   overscroll-behavior: none;
+  background-color: var(--vc-bg);
+  color: var(--vc-text);
 }
 
-/* Custom sleek dark scrollbar */
+/* Light mode semantic parity overrides so every panel & modal adapts cleanly */
+.vc-theme-light main,
+.vc-theme-light aside,
+.vc-theme-light header,
+.vc-theme-light .vc-surface {
+  background-color: var(--vc-surface) !important;
+  color: var(--vc-text) !important;
+  border-color: var(--vc-border) !important;
+}
+
+.vc-theme-light .bg-neutral-950,
+.vc-theme-light .bg-neutral-950\/90,
+.vc-theme-light .bg-neutral-950\/80 {
+  background-color: var(--vc-bg) !important;
+  color: var(--vc-text) !important;
+}
+
+.vc-theme-light .bg-neutral-900,
+.vc-theme-light .bg-neutral-900\/90,
+.vc-theme-light .bg-neutral-900\/60,
+.vc-theme-light .bg-neutral-900\/40,
+.vc-theme-light .bg-neutral-800 {
+  background-color: var(--vc-surface-2) !important;
+  color: var(--vc-text) !important;
+}
+
+.vc-theme-light .border-neutral-800,
+.vc-theme-light .border-neutral-700 {
+  border-color: var(--vc-border) !important;
+}
+
+.vc-theme-light .text-white,
+.vc-theme-light .text-neutral-100,
+.vc-theme-light .text-neutral-200,
+.vc-theme-light .text-neutral-300 {
+  color: var(--vc-text) !important;
+}
+
+.vc-theme-light .text-neutral-400,
+.vc-theme-light .text-neutral-500 {
+  color: var(--vc-muted) !important;
+}
+
+/* Preserve white text inside vibrant gradient or accent buttons in Light mode */
+.vc-theme-light button[class*="bg-indigo-600"],
+.vc-theme-light button[class*="from-indigo-600"],
+.vc-theme-light button[class*="bg-emerald-600"],
+.vc-theme-light button[class*="bg-rose-600"],
+.vc-theme-light button[class*="bg-cyan-600"] {
+  color: #ffffff !important;
+}
+
+/* Accessibility modes */
+.vc-reduced-motion *,
+.vc-reduced-motion *::before,
+.vc-reduced-motion *::after {
+  animation-duration: 0.001ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.001ms !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.001ms !important;
+    transition-duration: 0.001ms !important;
+  }
+}
+
+.vc-dyslexia-font,
+.vc-dyslexia-font * {
+  font-family: Verdana, Tahoma, 'Plus Jakarta Sans', sans-serif !important;
+  letter-spacing: 0.04em;
+}
+
+.vc-high-contrast {
+  filter: contrast(1.12);
+}
+
+.vc-large-touch button,
+.vc-large-touch input[type="range"] {
+  min-height: 44px;
+}
+
+/* Custom sleek scrollbar */
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
 }
 ::-webkit-scrollbar-track {
-  background: rgba(15, 23, 42, 0.6);
+  background: rgba(15, 23, 42, 0.25);
 }
 ::-webkit-scrollbar-thumb {
-  background: rgba(148, 163, 184, 0.25);
+  background: rgba(148, 163, 184, 0.35);
   border-radius: 9999px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(148, 163, 184, 0.45);
+  background: rgba(148, 163, 184, 0.55);
 }
-

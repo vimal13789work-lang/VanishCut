@@ -20,6 +20,10 @@ import {
   MacroRecipe,
   AudioLayerItem,
   VideoLayerItem,
+  TimelineMarker,
+  StudioPreferences,
+  CanvasGridType,
+  SafeZonePlatform,
 } from './types/editor';
 import {
   ActiveTaskProgress,
@@ -32,18 +36,59 @@ import {
 import { exportVideoWithEdits } from './utils/videoEngine';
 import { generateSampleVideoBlob, SAMPLE_OPTIONS } from './utils/sampleVideos';
 import {
+  DEFAULT_PREFERENCES,
   downloadCanvasSnapshot,
   exportProjectFile,
   importProjectFile,
+  loadDraftFromIDB,
+  loadPreferences,
+  saveDraftToIDB,
+  savePreferences,
 } from './utils/projectPersistence';
 import { analyzeSystemCapabilities } from './utils/systemDiagnostics';
 import {
   compressAndResizeVideo,
   mergeMultipleVideoClips,
+  smartScanWatermarksFromVideo,
   splitVideoIntoMultipleSegments,
 } from './utils/multiVideoEngine';
 import { StudioTheme, THEMES } from './types/theme';
 import { multiTrackAudio } from './utils/audioLayerEngine';
+import { videoLayerPool } from './utils/videoLayerEngine';
+import { usePWAInstall } from './hooks/usePWAInstall';
+import {
+  applyEditorOperation,
+  applyOperationSequence,
+  AutomationExecutionContext,
+  buildRandomOperationSequence,
+  createDefaultEditorState,
+  EditorOperation,
+  EditorPipelineState,
+  RandomSequenceOptions,
+  runAutomatedModificationPipeline,
+} from './utils/automationPipeline';
+import {
+  getAutomationEligibleOps,
+  getFeatureRegistryStats,
+} from './utils/featureRegistry';
+import {
+  AutoModifierConfig,
+  DEFAULT_DOMAIN_LOCKS,
+  DomainLockConfig,
+  SeedMatrixTile,
+  StyleGenomeId,
+  executeAutoVideoModify,
+  governAndResolvePipelineState,
+  readAutomationUrlParams,
+  renderSeedMatrixSnapshots,
+  runBatchRemixExport,
+} from './utils/autoVideoModifier';
+import {
+  FrameTelemetry,
+  buildIntelligentCleanSlatePlan,
+  findSharpestThumbnailFrame,
+  sampleVideoTelemetry,
+} from './utils/autoVideoAnalyzer';
 
 import { WatermarkPanel } from './components/WatermarkPanel';
 import { CropPanel } from './components/CropPanel';
@@ -55,6 +100,7 @@ import { StickerLibraryPanel } from './components/StickerLibraryPanel';
 import { SpeedAudioPanel } from './components/SpeedAudioPanel';
 import { AudioToolsPanel } from './components/AudioToolsPanel';
 import { MacroPanel } from './components/MacroPanel';
+import { AutoRemixPanel } from './components/AutoRemixPanel';
 import { LayerManagerPanel } from './components/LayerManagerPanel';
 import { SampleClipsPanel } from './components/SampleClipsPanel';
 import { VideoCanvas } from './components/VideoCanvas';
@@ -69,6 +115,7 @@ import { ContextMenu, ContextMenuPosition } from './components/ContextMenu';
 import { KeyboardShortcutsModal } from './components/KeyboardShortcutsModal';
 import { ConfirmModal } from './components/ConfirmModal';
 import { CommandPaletteModal, CommandAction } from './components/CommandPaletteModal';
+import { SettingsModal } from './components/SettingsModal';
 
 import {
   Upload,
@@ -112,6 +159,10 @@ import {
   Square,
   VolumeX,
   Scissors,
+  Settings,
+  Flag,
+  Scan,
+  Smartphone,
 } from 'lucide-react';
 
 
@@ -120,10 +171,34 @@ export default function App() {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const projectInputRef = useRef<HTMLInputElement>(null);
+  const pwaInstall = usePWAInstall();
+
+  // Studio Preferences & Accessibility
+  const [preferences, setPreferences] = useState<StudioPreferences>(() => loadPreferences());
+  const [isSettingsOpen, setIsSettingsOpen] = useState<boolean>(false);
 
   // Active Theme
-  const [currentTheme, setCurrentTheme] = useState<StudioTheme>('dark');
+  const [currentTheme, setCurrentTheme] = useState<StudioTheme>(() => {
+    try {
+      const saved = localStorage.getItem('vanishcut_active_theme') as StudioTheme | null;
+      return saved && THEMES[saved] ? saved : 'dark';
+    } catch {
+      return 'dark';
+    }
+  });
   const theme = THEMES[currentTheme];
+
+  const handleChangeTheme = useCallback((next: StudioTheme) => {
+    setCurrentTheme(next);
+    try {
+      localStorage.setItem('vanishcut_active_theme', next);
+    } catch {}
+  }, []);
+
+  const handleChangePreferences = useCallback((next: StudioPreferences) => {
+    setPreferences(next);
+    savePreferences(next);
+  }, []);
 
   // Studio Operation Mode (Full Editor, Merge Multiple, Split & Break, Compress & Resize)
   const [studioMode, setStudioMode] = useState<'editor' | 'merge' | 'split' | 'compress'>('editor');
@@ -131,6 +206,7 @@ export default function App() {
   // Active Tool Tab within Editor
   const [activeTab, setActiveTab] = useState<
     | 'watermarks'
+    | 'automix'
     | 'crop'
     | 'background'
     | 'filters'
@@ -197,108 +273,62 @@ export default function App() {
   const [duration, setDuration] = useState<number>(0);
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
 
+  // Canonical initial pipeline defaults (shared between React UI & headless automation)
+  const initialPipelineDefaults = useMemo(() => {
+    const base = createDefaultEditorState(10);
+    return {
+      ...base,
+      settings: { ...base.settings, trimEnd: 0 },
+    };
+  }, []);
+
   // Watermark removal zones
-  const [zones, setZones] = useState<WatermarkZone[]>([]);
+  const [zones, setZones] = useState<WatermarkZone[]>(initialPipelineDefaults.zones);
   const [selectedZoneId, setSelectedZoneId] = useState<string | null>(null);
 
   // Crop & Re-framing
-  const [crop, setCrop] = useState<CropRegion>({
-    enabled: false,
-    aspectRatio: 'original',
-    x: 0,
-    y: 0,
-    width: 100,
-    height: 100,
-    zoom: 1,
-    panX: 0,
-    panY: 0,
-  });
+  const [crop, setCrop] = useState<CropRegion>(initialPipelineDefaults.crop);
 
   // Canvas Backdrop Fill
-  const [canvasBg, setCanvasBg] = useState<CanvasBackground>({
-    type: 'blur_video',
-    color: '#000000',
-    gradient: 'linear-gradient(135deg, #0f172a 0%, #1e1b4b 100%)',
-    blurAmount: 20,
-  });
+  const [canvasBg, setCanvasBg] = useState<CanvasBackground>(initialPipelineDefaults.background);
 
   // Color Filters & Grading
-  const [filters, setFilters] = useState<VideoFilters>({
-    preset: 'normal',
-    brightness: 100,
-    contrast: 100,
-    saturation: 100,
-    sepia: 0,
-    hueRotate: 0,
-    blur: 0,
-    temperature: 0,
-    tint: 0,
-    vibrance: 0,
-  });
+  const [filters, setFilters] = useState<VideoFilters>(initialPipelineDefaults.filters);
 
   // Visual Effects (FX)
-  const [effects, setEffects] = useState<VisualEffects>({
-    vignette: 0,
-    filmGrain: 0,
-    chromaticAberration: 0,
-    scanlines: false,
-    bloom: 0,
-    invert: false,
-  });
+  const [effects, setEffects] = useState<VisualEffects>(initialPipelineDefaults.effects);
 
   // Audio settings
-  const [audio, setAudio] = useState<AudioSettings>({
-    volume: 1.0,
-    isMuted: false,
-    fadeInDuration: 0,
-    fadeOutDuration: 0,
-    eqPreset: 'flat',
-    bgMusicType: 'none',
-    bgMusicVolume: 0.5,
-  });
+  const [audio, setAudio] = useState<AudioSettings>(initialPipelineDefaults.audio);
 
   // Text Overlays
-  const [texts, setTexts] = useState<TextOverlayItem[]>([]);
+  const [texts, setTexts] = useState<TextOverlayItem[]>(initialPipelineDefaults.texts);
   const [selectedTextId, setSelectedTextId] = useState<string | null>(null);
 
   // Subtitles
-  const [subtitles, setSubtitles] = useState<SubtitleCue[]>([]);
-  const [subtitleStyle, setSubtitleStyle] = useState<SubtitleStyle>({
-    enabled: true,
-    fontFamily: '"Plus Jakarta Sans", sans-serif',
-    fontSize: 22,
-    color: '#ffffff',
-    strokeColor: '#000000',
-    strokeWidth: 4,
-    backgroundColor: 'rgba(0,0,0,0.6)',
-    position: 'bottom',
-    stylePreset: 'mrbeast',
-  });
+  const [subtitles, setSubtitles] = useState<SubtitleCue[]>(initialPipelineDefaults.subtitles);
+  const [subtitleStyle, setSubtitleStyle] = useState<SubtitleStyle>(initialPipelineDefaults.subtitleStyle);
 
   // Stickers & Badges
-  const [stickers, setStickers] = useState<StickerOverlayItem[]>([]);
+  const [stickers, setStickers] = useState<StickerOverlayItem[]>(initialPipelineDefaults.stickers);
   const [selectedStickerId, setSelectedStickerId] = useState<string | null>(null);
 
   // Multi-Track Video & Audio Layers
-  const [videoLayers, setVideoLayers] = useState<VideoLayerItem[]>([]);
+  const [videoLayers, setVideoLayers] = useState<VideoLayerItem[]>(initialPipelineDefaults.videoLayers);
   const [selectedVideoLayerId, setSelectedVideoLayerId] = useState<string | null>(null);
-  const [audioLayers, setAudioLayers] = useState<AudioLayerItem[]>([]);
+  const [audioLayers, setAudioLayers] = useState<AudioLayerItem[]>(initialPipelineDefaults.audioLayers);
   const [selectedAudioLayerId, setSelectedAudioLayerId] = useState<string | null>(null);
+
+  // Timeline Markers, Loop Trim & Canvas Overlay Guides
+  const [markers, setMarkers] = useState<TimelineMarker[]>(initialPipelineDefaults.markers);
+  const [loopTrim, setLoopTrim] = useState<boolean>(true);
+  const [recoverableDraft, setRecoverableDraft] = useState<ProjectState | null>(null);
 
   // Quick Command Palette (80+ 1-click tools, filters, presets)
   const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState<boolean>(false);
 
   // Playback & Transform Settings
-  const [settings, setSettings] = useState<VideoSettings>({
-    trimStart: 0,
-    trimEnd: 0,
-    playbackRate: 1.0,
-    volume: 1.0,
-    isMuted: false,
-    rotation: 0,
-    flipHorizontal: false,
-    flipVertical: false,
-  });
+  const [settings, setSettings] = useState<VideoSettings>(initialPipelineDefaults.settings);
 
   // Before / After split compare mode
   const [showSplitCompare, setShowSplitCompare] = useState<boolean>(false);
@@ -314,15 +344,7 @@ export default function App() {
 
   // Export State & Modal
   const [isExportModalOpen, setIsExportModalOpen] = useState<boolean>(false);
-  const [exportConfig, setExportConfig] = useState<ExportConfig>({
-    format: 'mp4',
-    quality: 'high',
-    resolution: 'original',
-    profile: 'custom',
-    fps: 30,
-    gifFps: 15,
-    removeAudio: false,
-  });
+  const [exportConfig, setExportConfig] = useState<ExportConfig>(initialPipelineDefaults.exportConfig);
   const [exportProgress, setExportProgress] = useState<ExportProgress>({
     isExporting: false,
     progress: 0,
@@ -527,20 +549,456 @@ export default function App() {
     video.muted = audio.isMuted || settings.isMuted;
   }, [settings.playbackRate, settings.volume, settings.isMuted, audio.volume, audio.isMuted]);
 
-  // Synchronize multi-track background music & synthesized audio layers with playback
+  // Synchronize multi-track audio and secondary PiP video layer elements with playback
   useEffect(() => {
     multiTrackAudio.syncPlayback({
       layers: audioLayers,
       currentTime,
       isPlaying,
     });
-  }, [audioLayers, currentTime, isPlaying]);
+    videoLayerPool.sync({ layers: videoLayers, currentTime, isPlaying });
+  }, [audioLayers, videoLayers, currentTime, isPlaying]);
 
   useEffect(() => {
     return () => {
       multiTrackAudio.dispose();
+      videoLayerPool.dispose();
     };
   }, []);
+
+  // Build ProjectState snapshot helper
+  const buildProjectState = useCallback((): ProjectState => ({
+    version: 3,
+    timestamp: Date.now(),
+    name: videoMeta?.name || 'VanishCut Project',
+    zones,
+    crop,
+    filters,
+    effects,
+    background: canvasBg,
+    settings,
+    audio,
+    texts,
+    subtitles,
+    subtitleStyle,
+    stickers,
+    videoLayers,
+    audioLayers,
+    markers,
+  }), [videoMeta?.name, zones, crop, filters, effects, canvasBg, settings, audio, texts, subtitles, subtitleStyle, stickers, videoLayers, audioLayers, markers]);
+
+  // Headless Pipeline Synchronization & Future AutoVideoModifier Bridge
+  const buildPipelineState = useCallback((): EditorPipelineState => ({
+    zones,
+    crop,
+    filters,
+    effects,
+    background: canvasBg,
+    settings,
+    audio,
+    texts,
+    subtitles,
+    subtitleStyle,
+    stickers,
+    videoLayers,
+    audioLayers,
+    markers,
+    exportConfig,
+  }), [zones, crop, filters, effects, canvasBg, settings, audio, texts, subtitles, subtitleStyle, stickers, videoLayers, audioLayers, markers, exportConfig]);
+
+  const applyPipelineStateToReact = useCallback((next: EditorPipelineState) => {
+    setZones(next.zones);
+    setCrop(next.crop);
+    setFilters(next.filters);
+    setEffects(next.effects);
+    setCanvasBg(next.background);
+    setSettings(next.settings);
+    setAudio(next.audio);
+    setTexts(next.texts);
+    setSubtitles(next.subtitles);
+    setSubtitleStyle(next.subtitleStyle);
+    setStickers(next.stickers);
+    setVideoLayers(next.videoLayers);
+    setAudioLayers(next.audioLayers);
+    setMarkers(next.markers);
+    setExportConfig(next.exportConfig);
+  }, []);
+
+  useEffect(() => {
+    const getContext = (): AutomationExecutionContext => ({
+      duration: duration || 10,
+      videoWidth: videoMeta?.width || 1280,
+      videoHeight: videoMeta?.height || 720,
+      currentTime,
+      primaryVideoUrl: videoMeta?.url,
+      defaultHandle: preferences.defaultHandle,
+    });
+
+    window.__vanishCutPipeline = {
+      getState: buildPipelineState,
+      getContext,
+      applyOperation: (op: EditorOperation) => {
+        recordUndoState();
+        const result = applyEditorOperation(buildPipelineState(), op, getContext());
+        applyPipelineStateToReact(result.nextState);
+        showShortcutFeedback(result.appliedLabel);
+        return result;
+      },
+      applySequence: (ops: EditorOperation[]) => {
+        recordUndoState();
+        const result = applyOperationSequence(buildPipelineState(), ops, getContext());
+        applyPipelineStateToReact(result.state);
+        showShortcutFeedback(`Applied ${ops.length} auto-steps`);
+        return result;
+      },
+      buildRandomSequence: (seed: number, options?: RandomSequenceOptions) =>
+        buildRandomOperationSequence(seed, getContext(), options),
+      runAutomatedModifyAndDownload: async (options) => {
+        const video = videoRef.current;
+        if (!video) {
+          throw new Error('No loaded HTMLVideoElement found in editor session');
+        }
+        isCancelledRef.current = false;
+        const output = await runAutomatedModificationPipeline({
+          video,
+          seed: options?.seed,
+          operations: options?.operations,
+          sequenceOptions: options?.sequenceOptions,
+          autoDownload: options?.autoDownload ?? true,
+          onProgress: setExportProgress,
+          isCancelledRef,
+        });
+        applyPipelineStateToReact(output.finalState);
+        return output;
+      },
+      getFeatureStats: () => getFeatureRegistryStats(),
+      getAutomationOps: () => getAutomationEligibleOps(),
+    };
+
+    return () => {
+      delete window.__vanishCutPipeline;
+    };
+  }, [
+    buildPipelineState,
+    applyPipelineStateToReact,
+    recordUndoState,
+    showShortcutFeedback,
+    duration,
+    videoMeta?.width,
+    videoMeta?.height,
+    videoMeta?.url,
+    currentTime,
+    preferences.defaultHandle,
+  ]);
+
+  // Check IndexedDB for saved draft on startup
+  useEffect(() => {
+    loadDraftFromIDB()
+      .then((draft) => {
+        if (draft && (draft.zones?.length || draft.texts?.length || draft.stickers?.length || draft.videoLayers?.length)) {
+          setRecoverableDraft(draft);
+        }
+      })
+      .catch(() => {});
+  }, []);
+
+  // Auto-save edits to IndexedDB when enabled
+  useEffect(() => {
+    if (!preferences.autosaveEnabled || !videoMeta) return;
+    const timer = window.setTimeout(() => {
+      saveDraftToIDB(buildProjectState()).catch(() => {});
+    }, 2500);
+    return () => clearTimeout(timer);
+  }, [preferences.autosaveEnabled, videoMeta, buildProjectState]);
+
+  // URL Seed / Genome Launcher (?seed=1234&genome=viral_hype)
+  const appliedUrlRecipeRef = useRef<boolean>(false);
+  useEffect(() => {
+    if (appliedUrlRecipeRef.current || !videoMeta || duration <= 0) return;
+    const urlCfg = readAutomationUrlParams(window.location.search || window.location.hash);
+    if (!urlCfg) return;
+
+    appliedUrlRecipeRef.current = true;
+    const ctx: AutomationExecutionContext = {
+      duration,
+      videoWidth: videoMeta.width || 1280,
+      videoHeight: videoMeta.height || 720,
+      currentTime: 0,
+      primaryVideoUrl: videoMeta.url,
+      defaultHandle: preferences.defaultHandle,
+    };
+    const res = executeAutoVideoModify(buildPipelineState(), ctx, {
+      seed: urlCfg.seed ?? 42424,
+      genomeId: urlCfg.genomeId ?? 'balanced_studio',
+      intensityBudget: urlCfg.intensity ?? 70,
+      locks: DEFAULT_DOMAIN_LOCKS,
+    });
+    applyPipelineStateToReact(res.finalState);
+    showShortcutFeedback(`URL AutoMix Applied (Seed ${res.seed})`);
+  }, [
+    videoMeta,
+    duration,
+    preferences.defaultHandle,
+    buildPipelineState,
+    applyPipelineStateToReact,
+    showShortcutFeedback,
+  ]);
+
+  // AutoVideoModifier Handlers
+  const getAutomationCtx = useCallback((): AutomationExecutionContext => ({
+    duration: duration || 10,
+    videoWidth: videoMeta?.width || 1280,
+    videoHeight: videoMeta?.height || 720,
+    currentTime,
+    primaryVideoUrl: videoMeta?.url,
+    defaultHandle: preferences.defaultHandle,
+  }), [duration, videoMeta?.width, videoMeta?.height, videoMeta?.url, currentTime, preferences.defaultHandle]);
+
+  const handleAutoFixVideo = useCallback((): FrameTelemetry | null => {
+    const video = videoRef.current;
+    if (!video) return null;
+    recordUndoState();
+    const ctx = getAutomationCtx();
+    const telemetry = sampleVideoTelemetry(video);
+    const ops = buildIntelligentCleanSlatePlan(telemetry, ctx);
+    const { state } = applyOperationSequence(buildPipelineState(), ops, ctx);
+    const resolved = governAndResolvePipelineState(state, ctx.duration, 70);
+    applyPipelineStateToReact(resolved);
+    showShortcutFeedback('Auto-Fix Applied (Balance, Crop, Corners, Audio)');
+    return telemetry;
+  }, [recordUndoState, getAutomationCtx, buildPipelineState, applyPipelineStateToReact, showShortcutFeedback]);
+
+  const handleApplyGenomeSeed = useCallback((config: AutoModifierConfig) => {
+    recordUndoState();
+    const ctx = getAutomationCtx();
+    const base = createDefaultEditorState(ctx.duration, {
+      zones,
+      crop,
+      filters,
+      effects,
+      background: canvasBg,
+      settings,
+      audio,
+      texts,
+      subtitles,
+      subtitleStyle,
+      stickers,
+      videoLayers,
+      audioLayers,
+      markers,
+      exportConfig,
+    });
+    const res = executeAutoVideoModify(base, ctx, config);
+    applyPipelineStateToReact(res.finalState);
+    showShortcutFeedback(`Applied ${config.genomeId.replace(/_/g, ' ')} (Seed ${res.seed})`);
+    return {
+      seed: res.seed,
+      appliedLog: res.appliedLog,
+      operations: res.operations,
+    };
+  }, [
+    recordUndoState,
+    getAutomationCtx,
+    zones,
+    crop,
+    filters,
+    effects,
+    canvasBg,
+    settings,
+    audio,
+    texts,
+    subtitles,
+    subtitleStyle,
+    stickers,
+    videoLayers,
+    audioLayers,
+    markers,
+    exportConfig,
+    applyPipelineStateToReact,
+    showShortcutFeedback,
+  ]);
+
+  const handleRunLuckyDownload = useCallback(async (config: AutoModifierConfig) => {
+    const video = videoRef.current;
+    if (!video) return;
+    recordUndoState();
+    const ctx = getAutomationCtx();
+    const telemetry = config.telemetry || sampleVideoTelemetry(video);
+    const res = executeAutoVideoModify(buildPipelineState(), ctx, { ...config, telemetry });
+    applyPipelineStateToReact(res.finalState);
+
+    isCancelledRef.current = false;
+    setActiveTask({
+      taskType: 'compress',
+      taskTitle: `Auto-Remixing & Exporting (Seed ${res.seed})`,
+      isProcessing: true,
+      progress: 5,
+      elapsedSeconds: 0,
+      etaSeconds: Math.round(ctx.duration * 0.9),
+      currentStepMessage: res.appliedLog[0] || 'Rendering edited frames...',
+    });
+
+    try {
+      const rendered = await exportVideoWithEdits({
+        video,
+        zones: res.finalState.zones,
+        crop: res.finalState.crop,
+        filters: res.finalState.filters,
+        settings: res.finalState.settings,
+        effects: res.finalState.effects,
+        background: res.finalState.background,
+        texts: res.finalState.texts,
+        subtitles: res.finalState.subtitles,
+        subtitleStyle: res.finalState.subtitleStyle,
+        stickers: res.finalState.stickers,
+        videoLayers: res.finalState.videoLayers,
+        audioLayers: res.finalState.audioLayers,
+        audio: res.finalState.audio,
+        config: res.finalState.exportConfig,
+        onProgress: (p) => {
+          setActiveTask((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  progress: p.progress,
+                  etaSeconds: p.etaSeconds,
+                  isProcessing: p.isExporting,
+                  currentStepMessage: `Rendering frame ${p.currentFrame}/${p.totalFrames}`,
+                }
+              : null
+          );
+        },
+        isCancelledRef,
+      });
+
+      if (rendered.url) {
+        const a = document.createElement('a');
+        a.href = rendered.url;
+        a.download = `${(videoMeta?.name || 'clip').replace(/\.[^/.]+$/, '')}_${config.genomeId}_seed${res.seed}.${rendered.filename.split('.').pop() || 'webm'}`;
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(rendered.url), 4000);
+      }
+
+      setActiveTask({
+        taskType: 'compress',
+        taskTitle: 'Auto-Remix Complete',
+        isProcessing: false,
+        progress: 100,
+        elapsedSeconds: 0,
+        etaSeconds: 0,
+        currentStepMessage: `Downloaded remix (Seed ${res.seed})`,
+      });
+    } catch {
+      if (!isCancelledRef.current) {
+        setActiveTask((prev) =>
+          prev ? { ...prev, isProcessing: false, error: 'Auto-remix export failed' } : null
+        );
+      }
+    }
+  }, [recordUndoState, getAutomationCtx, buildPipelineState, applyPipelineStateToReact, videoMeta?.name]);
+
+  const handleRunBatchZipExport = useCallback(async (config: AutoModifierConfig, count: number) => {
+    const video = videoRef.current;
+    if (!video) return;
+    const ctx = getAutomationCtx();
+    const seeds = Array.from({ length: count }, (_, idx) => config.seed + idx * 313);
+    const telemetry = config.telemetry || sampleVideoTelemetry(video);
+
+    isCancelledRef.current = false;
+    setActiveTask({
+      taskType: 'split',
+      taskTitle: `Generating ${count}x Auto-Remix Pack`,
+      isProcessing: true,
+      progress: 0,
+      elapsedSeconds: 0,
+      etaSeconds: Math.round(ctx.duration * count),
+      currentStepMessage: `Preparing variant 1 of ${count}...`,
+    });
+
+    try {
+      const pack = await runBatchRemixExport({
+        video,
+        baseName: videoMeta?.name || 'video',
+        baseState: buildPipelineState(),
+        ctx,
+        genomeId: config.genomeId,
+        intensityBudget: config.intensityBudget,
+        locks: config.locks,
+        seeds,
+        telemetry,
+        isCancelledRef,
+        autoDownload: true,
+        onProgress: ({ variantIndex, totalVariants, innerProgress }) => {
+          const overall = Math.round(
+            ((variantIndex + innerProgress.progress / 100) / Math.max(1, totalVariants)) * 100
+          );
+          setActiveTask((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  progress: overall,
+                  etaSeconds: innerProgress.etaSeconds,
+                  currentStepMessage: `Rendering variant ${variantIndex + 1}/${totalVariants} (${innerProgress.progress}%)`,
+                }
+              : null
+          );
+        },
+      });
+
+      setActiveTask({
+        taskType: 'split',
+        taskTitle: `Exported ${count}x Remix Zip Pack`,
+        isProcessing: false,
+        progress: 100,
+        elapsedSeconds: 0,
+        etaSeconds: 0,
+        currentStepMessage: `Downloaded ${pack.zipFilename} with audit_manifest.json`,
+      });
+    } catch {
+      if (!isCancelledRef.current) {
+        setActiveTask((prev) =>
+          prev ? { ...prev, isProcessing: false, error: 'Batch remix export failed' } : null
+        );
+      }
+    }
+  }, [getAutomationCtx, videoMeta?.name, buildPipelineState]);
+
+  const handleGenerateSeedMatrix = useCallback((
+    genomeId: StyleGenomeId,
+    intensityBudget: number,
+    locks: DomainLockConfig,
+    seeds: number[]
+  ): SeedMatrixTile[] => {
+    const video = videoRef.current;
+    if (!video) return [];
+    const ctx = getAutomationCtx();
+    const telemetry = sampleVideoTelemetry(video);
+    return renderSeedMatrixSnapshots({
+      video,
+      baseState: buildPipelineState(),
+      ctx,
+      genomeId,
+      intensityBudget,
+      locks,
+      seeds,
+      telemetry,
+    });
+  }, [getAutomationCtx, buildPipelineState]);
+
+  const handleExtractSharpestCover = useCallback(async () => {
+    const video = videoRef.current;
+    if (!video) return;
+    const best = await findSharpestThumbnailFrame(video);
+    if (best.pngBlob) {
+      const url = URL.createObjectURL(best.pngBlob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${(videoMeta?.name || 'clip').replace(/\.[^/.]+$/, '')}_best_cover.png`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 3000);
+      showShortcutFeedback(`Saved sharpest frame @ ${best.timestamp.toFixed(1)}s`);
+    }
+  }, [videoMeta?.name, showShortcutFeedback]);
 
   const handleTimeUpdate = () => {
     const video = videoRef.current;
@@ -549,9 +1007,12 @@ export default function App() {
     setCurrentTime(video.currentTime);
 
     const trimEnd = settings.trimEnd > settings.trimStart ? settings.trimEnd : video.duration;
-    if (video.currentTime >= trimEnd) {
+    if (loopTrim && video.currentTime >= trimEnd) {
       video.currentTime = settings.trimStart;
       video.play().catch(() => {});
+    } else if (!loopTrim && video.currentTime >= trimEnd && isPlaying) {
+      video.pause();
+      setIsPlaying(false);
     }
   };
 
@@ -688,7 +1149,7 @@ export default function App() {
       solidColor: '#0f172a',
       solidOpacity: 0.9,
       solidRadius: 8,
-      text: '@yourhandle',
+      text: preferences.defaultHandle || '@yourhandle',
       textColor: '#ffffff',
       textBgColor: '#000000',
       fontSize: 16,
@@ -727,6 +1188,87 @@ export default function App() {
     setSelectedZoneId(duplicated.id);
     showShortcutFeedback('Box Duplicated');
   };
+
+  const handleSmartAutoScan = useCallback(() => {
+    const video = videoRef.current;
+    if (!video) return;
+    const detected = smartScanWatermarksFromVideo(video);
+    if (detected.length === 0) {
+      showShortcutFeedback('No corner logos detected at current frame');
+      return;
+    }
+    recordUndoState();
+    setZones((prev) => [...prev, ...detected]);
+    setSelectedZoneId(detected[0].id);
+    showShortcutFeedback(`Smart Scan found ${detected.length} corner region(s)`);
+  }, [recordUndoState, showShortcutFeedback]);
+
+  const handleAddMarker = useCallback(() => {
+    const palette = ['#f59e0b', '#22d3ee', '#10b981', '#ec4899', '#818cf8'];
+    const nextMarker: TimelineMarker = {
+      id: `mk_${Date.now()}`,
+      time: currentTime,
+      label: `Chapter ${markers.length + 1}`,
+      color: palette[markers.length % palette.length],
+    };
+    setMarkers((prev) => [...prev, nextMarker]);
+    showShortcutFeedback(`Flag @ ${formatTimecode(currentTime)}`);
+  }, [currentTime, markers.length, showShortcutFeedback]);
+
+  const handleDeleteMarker = useCallback((id: string) => {
+    setMarkers((prev) => prev.filter((m) => m.id !== id));
+  }, []);
+
+  const handleRippleTrimLeft = useCallback(() => {
+    recordUndoState();
+    setSettings((prev) => ({
+      ...prev,
+      trimStart: Math.min(currentTime, (prev.trimEnd > 0 ? prev.trimEnd : duration) - 0.3),
+    }));
+    showShortcutFeedback(`Trimmed Left to ${formatTimecode(currentTime)}`);
+  }, [currentTime, duration, recordUndoState, showShortcutFeedback]);
+
+  const handleRippleTrimRight = useCallback(() => {
+    recordUndoState();
+    setSettings((prev) => ({
+      ...prev,
+      trimEnd: Math.max(currentTime, prev.trimStart + 0.3),
+    }));
+    showShortcutFeedback(`Trimmed Right to ${formatTimecode(currentTime)}`);
+  }, [currentTime, recordUndoState, showShortcutFeedback]);
+
+  const handleApplyProjectState = useCallback((state: ProjectState, label = 'Loaded Project') => {
+    recordUndoState();
+    if (state.zones) setZones(state.zones);
+    if (state.crop) setCrop(state.crop);
+    if (state.filters) setFilters(state.filters);
+    if (state.effects) setEffects(state.effects);
+    if (state.background) setCanvasBg(state.background);
+    if (state.settings) setSettings(state.settings);
+    if (state.audio) setAudio(state.audio);
+    if (state.texts) setTexts(state.texts);
+    if (state.subtitles) setSubtitles(state.subtitles);
+    if (state.subtitleStyle) setSubtitleStyle(state.subtitleStyle);
+    if (state.stickers) setStickers(state.stickers);
+    if (state.videoLayers) setVideoLayers(state.videoLayers);
+    if (state.audioLayers) setAudioLayers(state.audioLayers);
+    if (state.markers) setMarkers(state.markers);
+    showShortcutFeedback(label);
+  }, [recordUndoState, showShortcutFeedback]);
+
+  const handleExportCurrentProject = useCallback(() => {
+    exportProjectFile(buildProjectState());
+    showShortcutFeedback('Exported .vanishcut Project');
+  }, [buildProjectState, showShortcutFeedback]);
+
+  const handleImportProjectFromFile = useCallback(async (file: File) => {
+    try {
+      const parsed = await importProjectFile(file);
+      handleApplyProjectState(parsed, `Loaded "${parsed.name}"`);
+    } catch {
+      showShortcutFeedback('Invalid .vanishcut file');
+    }
+  }, [handleApplyProjectState, showShortcutFeedback]);
 
   const handleApplyMacro = (macro: MacroRecipe) => {
     recordUndoState();
@@ -1124,6 +1666,7 @@ export default function App() {
 
       if (e.key === 'Escape') {
         if (isCommandPaletteOpen) setIsCommandPaletteOpen(false);
+        if (isSettingsOpen) setIsSettingsOpen(false);
         if (contextMenuPos) setContextMenuPos(null);
         if (isShortcutsModalOpen) setIsShortcutsModalOpen(false);
         if (isDeleteModalOpen) setIsDeleteModalOpen(false);
@@ -1136,10 +1679,26 @@ export default function App() {
         return;
       }
 
+      // Open Settings: Ctrl+, / Cmd+,
+      if ((e.ctrlKey || e.metaKey) && e.key === ',') {
+        e.preventDefault();
+        setIsSettingsOpen((prev) => !prev);
+        return;
+      }
+
       // Quick Command Palette: Ctrl+K / Cmd+K
       if ((e.ctrlKey || e.metaKey) && (e.key === 'k' || e.key === 'K')) {
         e.preventDefault();
         setIsCommandPaletteOpen((prev) => !prev);
+        return;
+      }
+
+      // CapCut / Premiere Split: Ctrl+B
+      if ((e.ctrlKey || e.metaKey) && (e.key === 'b' || e.key === 'B')) {
+        e.preventDefault();
+        setStudioMode('split');
+        setMobileDrawerExpanded(true);
+        showShortcutFeedback(`Split Mode @ ${formatTimecode(currentTime)}`);
         return;
       }
 
@@ -1197,7 +1756,26 @@ export default function App() {
         return;
       }
 
-      // Split Video at Playhead: S
+      // Ripple Trim In [Q] & Out [W]
+      if (e.key === 'q' || e.key === 'Q') {
+        e.preventDefault();
+        handleRippleTrimLeft();
+        return;
+      }
+      if (e.key === 'w' || e.key === 'W') {
+        e.preventDefault();
+        handleRippleTrimRight();
+        return;
+      }
+
+      // Add Timeline Marker Flag [F]
+      if (e.key === 'f' || e.key === 'F') {
+        e.preventDefault();
+        handleAddMarker();
+        return;
+      }
+
+      // Split Video at Playhead: S (or Premiere C razor when preset = premiere)
       if (e.key === 's' || e.key === 'S') {
         e.preventDefault();
         setStudioMode('split');
@@ -1251,11 +1829,33 @@ export default function App() {
         return;
       }
 
-      // Split Compare Toggle: C
+      // Split Compare Toggle: C (unless Premiere razor preset uses C to split)
       if (e.key === 'c' || e.key === 'C') {
         e.preventDefault();
-        setShowSplitCompare((prev) => !prev);
-        showShortcutFeedback(!showSplitCompare ? 'Compare On' : 'Compare Off');
+        if (preferences.keymapPreset === 'premiere') {
+          setStudioMode('split');
+          setMobileDrawerExpanded(true);
+          showShortcutFeedback(`Split Mode @ ${formatTimecode(currentTime)}`);
+        } else {
+          setShowSplitCompare((prev) => !prev);
+          showShortcutFeedback(!showSplitCompare ? 'Compare On' : 'Compare Off');
+        }
+        return;
+      }
+
+      if (preferences.keymapPreset === 'premiere' && (e.key === 'v' || e.key === 'V')) {
+        e.preventDefault();
+        setStudioMode('editor');
+        showShortcutFeedback('Select Tool (Editor)');
+        return;
+      }
+
+      // Macros Panel: Shift+M (check before lowercase M)
+      if (e.shiftKey && (e.key === 'M' || e.key === 'm')) {
+        e.preventDefault();
+        setActiveTab('macros');
+        setMobileDrawerExpanded(true);
+        showShortcutFeedback('Macros Panel');
         return;
       }
 
@@ -1301,15 +1901,6 @@ export default function App() {
         }
       }
 
-      // Macros Panel: Shift+M
-      if (e.shiftKey && (e.key === 'M' || e.key === 'm')) {
-        e.preventDefault();
-        setActiveTab('macros');
-        setMobileDrawerExpanded(true);
-        showShortcutFeedback('⚡ Macros Panel');
-        return;
-      }
-
       // Upload / Replace Video: U
       if (e.key === 'u' || e.key === 'U') {
         e.preventDefault();
@@ -1334,6 +1925,7 @@ export default function App() {
     contextMenuPos,
     isShortcutsModalOpen,
     isDeleteModalOpen,
+    isSettingsOpen,
     selectedZoneId,
     selectedTextId,
     selectedStickerId,
@@ -1343,8 +1935,12 @@ export default function App() {
     showSplitCompare,
     videoMeta,
     audio,
+    preferences.keymapPreset,
     togglePlay,
     handleSeek,
+    handleRippleTrimLeft,
+    handleRippleTrimRight,
+    handleAddMarker,
     handleDeleteZone,
     handleDeleteText,
     handleDeleteSticker,
@@ -1478,6 +2074,7 @@ export default function App() {
         subtitleStyle,
         stickers,
         videoLayers,
+        audioLayers,
         audio,
         config: exportConfig,
         onProgress: (p) => setExportProgress(p),
@@ -1557,9 +2154,10 @@ export default function App() {
     { id: 'samples', label: 'Clips', icon: Film },
   ] as const;
 
-  // Comprehensive Mobile Tool Dock (All 15 editing features 1-tap accessible)
+  // Comprehensive Mobile Tool Dock (All 16 editing features 1-tap accessible)
   const ALL_MOBILE_TOOLS = [
     { id: 'watermarks', label: 'Erase', icon: Droplet, tab: 'watermarks' as const },
+    { id: 'automix', label: 'AutoMix', icon: Sparkles, tab: 'automix' as const },
     { id: 'layers', label: 'Layers', icon: Layers, tab: 'layers' as const },
     { id: 'crop', label: 'Crop', icon: Crop, tab: 'crop' as const },
     { id: 'background', label: 'Frame', icon: Maximize, tab: 'background' as const },
@@ -1589,6 +2187,8 @@ export default function App() {
               onAddZone={handleAddZone}
               onUpdateZone={handleUpdateZone}
               onDeleteZone={handleDeleteZone}
+              onDuplicateZone={handleDuplicateZone}
+              onSmartAutoScan={handleSmartAutoScan}
               onApplyPreset={handleApplyPreset}
               currentTime={currentTime}
               duration={duration}
@@ -1687,6 +2287,36 @@ export default function App() {
               audio={audio}
               onChangeAudio={setAudio}
               videoRef={videoRef}
+              videoUrl={videoMeta?.url}
+              currentTime={currentTime}
+              duration={duration}
+              onAddAudioLayer={handleAddAudioLayer}
+              onSeek={handleSeek}
+            />
+          );
+        case 'automix':
+          return (
+            <AutoRemixPanel
+              hasVideo={!!videoMeta}
+              onAutoFixVideo={handleAutoFixVideo}
+              onApplyGenomeSeed={handleApplyGenomeSeed}
+              onRunLuckyDownload={handleRunLuckyDownload}
+              onRunBatchZipExport={handleRunBatchZipExport}
+              onGenerateSeedMatrix={handleGenerateSeedMatrix}
+              onApplySeedTile={(tile) => {
+                recordUndoState();
+                applyPipelineStateToReact(tile.state);
+                showShortcutFeedback(`Applied Seed ${tile.seed}`);
+              }}
+              onImportPlanOperations={(ops, loadedSeed) => {
+                recordUndoState();
+                const ctx = getAutomationCtx();
+                const res = applyOperationSequence(buildPipelineState(), ops, ctx);
+                applyPipelineStateToReact(governAndResolvePipelineState(res.state, ctx.duration, 80));
+                showShortcutFeedback(`Loaded Plan JSON (Seed ${loadedSeed})`);
+              }}
+              onExtractSharpestCover={handleExtractSharpestCover}
+              onPromoteCurrentAsMacro={handleSaveCurrentAsMacro}
             />
           );
         case 'macros':
@@ -1730,6 +2360,7 @@ export default function App() {
           duration={duration}
           currentTime={currentTime}
           onStartSplit={handleExecuteSplit}
+          markers={markers}
         />
       );
     } else if (studioMode === 'compress') {
@@ -2788,6 +3419,81 @@ export default function App() {
         icon: Upload,
         execute: () => fileInputRef.current?.click(),
       },
+      {
+        id: 'cmd_smart_scan_wm',
+        title: 'Smart Auto-Scan Watermarks (4 Corners)',
+        subtitle: 'Detects bright overlays/handles on corners and masks them automatically',
+        category: 'Erase & Watermarks',
+        keywords: ['auto', 'scan', 'detect', 'watermark', 'corner', 'smart'],
+        icon: Scan,
+        execute: handleSmartAutoScan,
+      },
+      {
+        id: 'cmd_add_marker',
+        title: 'Add Timeline Chapter Marker Flag',
+        subtitle: 'Drops a timeline bookmark & YouTube chapter flag at playhead',
+        category: 'Speed & Time',
+        keywords: ['marker', 'flag', 'chapter', 'bookmark', 'youtube'],
+        shortcut: 'F',
+        icon: Flag,
+        execute: handleAddMarker,
+      },
+      {
+        id: 'cmd_export_gif',
+        title: 'Export as 256-Color Animated GIF',
+        subtitle: 'Opens export modal preconfigured for offline animated GIF output',
+        category: 'Tools & Export',
+        keywords: ['gif', 'animated', 'meme', 'loop', 'export'],
+        icon: Sparkles,
+        execute: () => {
+          setExportConfig((prev) => ({ ...prev, format: 'gif' }));
+          if (videoMeta) setIsExportModalOpen(true);
+        },
+      },
+      {
+        id: 'cmd_save_project',
+        title: 'Save Editable .vanishcut Project File',
+        subtitle: 'Download editable timeline, zones, layers, and effects backup',
+        category: 'Tools & Export',
+        keywords: ['save', 'project', 'backup', 'vanishcut', 'json'],
+        icon: Save,
+        execute: handleExportCurrentProject,
+      },
+      {
+        id: 'cmd_open_automix',
+        title: 'Open AutoVideoModifier Studio & Batch Pack',
+        subtitle: 'Style genomes, domain locks, 4-seed matrix preview, and multi-variant zip export',
+        category: 'Tools & Export',
+        keywords: ['automix', 'auto', 'random', 'remix', 'genome', 'seed', 'batch', 'zip'],
+        icon: Sparkles,
+        execute: () => {
+          setStudioMode('editor');
+          setActiveTab('automix');
+          setMobileDrawerExpanded(true);
+        },
+      },
+      {
+        id: 'cmd_smart_autofix_all',
+        title: '1-Tap Auto-Fix Video (Exposure, Borders, Corners, Audio)',
+        subtitle: 'Analyzes frame telemetry and automatically balances color, crop, corner shields, and EQ',
+        category: 'Tools & Export',
+        keywords: ['autofix', 'fix', 'enhance', 'balance', 'smart', 'auto'],
+        icon: Wand2,
+        execute: () => {
+          if (videoMeta) handleAutoFixVideo();
+          else showShortcutFeedback('Upload a video first');
+        },
+      },
+      {
+        id: 'cmd_open_settings',
+        title: 'Open Studio Preferences, 9 Themes & Offline Cache',
+        subtitle: 'Switch Light/Dark themes, accessibility toggles, keymaps, and storage quota',
+        category: 'Tools & Export',
+        keywords: ['settings', 'preferences', 'theme', 'light', 'dark', 'accessibility', 'storage'],
+        shortcut: 'Ctrl+,',
+        icon: Settings,
+        execute: () => setIsSettingsOpen(true),
+      },
     ];
 
     return list;
@@ -2801,14 +3507,30 @@ export default function App() {
     recordUndoState,
     handleCleanEdgeCrop,
     handleCaptureSnapshot,
+    handleSmartAutoScan,
+    handleAddMarker,
+    handleExportCurrentProject,
+    handleAutoFixVideo,
   ]);
+
+  const rootThemeClasses = [
+    theme.bgClass,
+    theme.isLight ? 'vc-theme-light' : '',
+    preferences.reducedMotion ? 'vc-reduced-motion' : '',
+    preferences.highContrast ? 'vc-high-contrast' : '',
+    preferences.dyslexiaFont ? 'vc-dyslexia-font' : '',
+    preferences.largeTouchTargets ? 'vc-large-touch' : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
 
   return (
     <div
       onDragOver={handleDragOver}
       onDragLeave={handleDragLeave}
       onDrop={handleDrop}
-      className={`flex flex-col h-[100dvh] w-screen overflow-hidden ${theme.bgClass} font-['Plus_Jakarta_Sans',sans-serif]`}
+      style={theme.cssVars as React.CSSProperties}
+      className={`flex flex-col h-[100dvh] w-screen overflow-hidden ${rootThemeClasses} font-['Plus_Jakarta_Sans',sans-serif]`}
     >
       {/* Hidden Video Source */}
       {videoMeta && (
@@ -2923,12 +3645,12 @@ export default function App() {
             </button>
           ) : null}
 
-          {/* Theme Palette Toggle (Desktop) */}
+          {/* Theme Quick Switcher (4 Quick Themes + Settings gear for all 9) */}
           <div className="hidden xl:flex items-center gap-1 bg-neutral-900/60 border border-neutral-800 p-0.5 rounded-lg text-xs">
-            {(Object.keys(THEMES) as StudioTheme[]).map((tKey) => (
+            {(['dark', 'light', 'obsidian', 'neon'] as StudioTheme[]).map((tKey) => (
               <button
                 key={tKey}
-                onClick={() => setCurrentTheme(tKey)}
+                onClick={() => handleChangeTheme(tKey)}
                 className={`px-2 py-0.5 rounded-md text-[10px] font-medium transition-colors ${
                   currentTheme === tKey ? 'bg-neutral-800 text-white font-bold' : 'text-neutral-400 hover:text-white'
                 }`}
@@ -2937,9 +3659,35 @@ export default function App() {
               </button>
             ))}
           </div>
+
+          {/* Undo / Redo Quick Controls */}
+          <div className="hidden sm:flex items-center gap-1">
+            <button
+              onClick={() => {
+                handleUndo();
+                showShortcutFeedback('Undo');
+              }}
+              disabled={undoStack.length === 0}
+              className="p-1.5 rounded-xl bg-neutral-900 hover:bg-neutral-800 border border-neutral-800 text-neutral-300 disabled:opacity-35 transition-colors"
+              title="Undo (Ctrl+Z)"
+            >
+              <Undo2 className="w-3.5 h-3.5" />
+            </button>
+            <button
+              onClick={() => {
+                handleRedo();
+                showShortcutFeedback('Redo');
+              }}
+              disabled={redoStack.length === 0}
+              className="p-1.5 rounded-xl bg-neutral-900 hover:bg-neutral-800 border border-neutral-800 text-neutral-300 disabled:opacity-35 transition-colors"
+              title="Redo (Ctrl+Y)"
+            >
+              <Redo2 className="w-3.5 h-3.5" />
+            </button>
+          </div>
         </div>
 
-        {/* Zone 3: Primary Actions (Snapshot, Compare, Replace, Delete, Shortcuts, Export) */}
+        {/* Zone 3: Primary Actions (Snapshot, Compare, Replace, Delete, Commands, Settings, Export) */}
         <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
           {videoMeta ? (
             <>
@@ -3020,11 +3768,43 @@ export default function App() {
             <span className="hidden xl:inline">Keys</span>
           </button>
 
+          {/* Install Offline PWA Button (shown only when installable) */}
+          {pwaInstall.isInstallable && !pwaInstall.isInstalled && (
+            <button
+              onClick={() => pwaInstall.install()}
+              className="hidden sm:flex p-1.5 sm:py-1.5 sm:px-2.5 rounded-xl bg-emerald-950/60 hover:bg-emerald-900/80 border border-emerald-500/40 text-emerald-300 text-xs font-semibold items-center gap-1.5 transition-colors"
+              title="Install VanishCut Pro for Offline Mobile & Desktop Use"
+            >
+              <Smartphone className="w-3.5 h-3.5" />
+              <span className="hidden xl:inline">Install App</span>
+            </button>
+          )}
+
+          {/* Preferences, Themes & Offline Cache */}
+          <button
+            onClick={() => setIsSettingsOpen(true)}
+            className="p-1.5 sm:py-1.5 sm:px-2 rounded-xl bg-neutral-900 hover:bg-neutral-800 border border-neutral-800 text-neutral-300 hover:text-white text-xs font-semibold flex items-center gap-1 transition-colors"
+            title="Studio Preferences, 9 Themes & Offline Storage (Ctrl+,)"
+          >
+            <Settings className="w-3.5 h-3.5" />
+          </button>
+
           <input
             ref={fileInputRef}
             type="file"
             accept="video/*"
             onChange={handleFileUpload}
+            className="hidden"
+          />
+
+          <input
+            ref={projectInputRef}
+            type="file"
+            accept=".vanishcut,.json"
+            onChange={(e) => {
+              const f = e.target.files?.[0];
+              if (f) handleImportProjectFromFile(f);
+            }}
             className="hidden"
           />
 
@@ -3042,31 +3822,78 @@ export default function App() {
         </div>
       </header>
 
+      {/* OFFLINE DRAFT RECOVERY BANNER (IndexedDB) */}
+      {recoverableDraft && (
+        <div className="bg-indigo-950/90 border-b border-indigo-500/40 px-4 py-2 flex items-center justify-between gap-3 text-xs text-indigo-100 z-30 shrink-0">
+          <div className="flex items-center gap-2 truncate">
+            <Save className="w-3.5 h-3.5 text-indigo-300 shrink-0" />
+            <span className="truncate">
+              Offline auto-saved project draft found (<strong className="text-white">{recoverableDraft.name}</strong>).
+            </span>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              onClick={() => {
+                handleApplyProjectState(recoverableDraft, 'Draft Restored from IndexedDB');
+                setRecoverableDraft(null);
+              }}
+              className="px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-semibold"
+            >
+              Restore Draft
+            </button>
+            <button
+              onClick={() => setRecoverableDraft(null)}
+              className="px-2 py-1 rounded-lg bg-neutral-900/60 hover:bg-neutral-800 text-neutral-300"
+            >
+              Dismiss
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* WORKSPACE AREA (Responsive: side-by-side on lg+, stacked on mobile/tablet) */}
       <div className="flex-1 flex flex-col lg:flex-row overflow-hidden relative">
         {/* Desktop Left Studio Sidebar (Visible only on lg+) */}
         <aside className={`hidden lg:flex lg:w-88 xl:w-96 border-r ${theme.borderClass} ${theme.surfaceClass} flex-col shrink-0 z-30`}>
           {/* Navigation for Studio Mode */}
           {studioMode === 'editor' && (
-            <div className={`grid grid-cols-5 p-1.5 gap-1 border-b ${theme.borderClass} bg-neutral-900/40 text-[10px]`}>
-              {DESKTOP_TABS.map((tab) => {
-                const Icon = tab.icon;
-                const isActive = activeTab === tab.id;
-                return (
-                  <button
-                    key={tab.id}
-                    onClick={() => setActiveTab(tab.id as typeof activeTab)}
-                    className={`flex flex-col items-center gap-1 py-1.5 px-1 rounded-lg font-semibold transition-all ${
-                      isActive
-                        ? 'bg-neutral-800 text-indigo-400 shadow-sm'
-                        : 'text-neutral-400 hover:text-white hover:bg-neutral-850'
-                    }`}
-                  >
-                    <Icon className="w-3.5 h-3.5" />
-                    <span className="truncate">{tab.label}</span>
-                  </button>
-                );
-              })}
+            <div className={`border-b ${theme.borderClass} bg-neutral-900/40`}>
+              <div className="px-2 pt-2">
+                <button
+                  onClick={() => setActiveTab('automix')}
+                  className={`w-full py-2 px-3 rounded-lg text-xs font-semibold flex items-center justify-between transition-colors ${
+                    activeTab === 'automix'
+                      ? 'bg-indigo-600 text-white'
+                      : 'bg-neutral-800/80 hover:bg-neutral-800 text-indigo-300'
+                  }`}
+                >
+                  <span className="flex items-center gap-2">
+                    <Sparkles className="w-3.5 h-3.5" />
+                    AutoVideoModifier & Batch Remix
+                  </span>
+                  <span className="text-[11px] opacity-80">6 Genomes</span>
+                </button>
+              </div>
+              <div className="grid grid-cols-6 p-1.5 gap-1 text-[10px]">
+                {DESKTOP_TABS.map((tab) => {
+                  const Icon = tab.icon;
+                  const isActive = activeTab === tab.id;
+                  return (
+                    <button
+                      key={tab.id}
+                      onClick={() => setActiveTab(tab.id as typeof activeTab)}
+                      className={`flex flex-col items-center gap-1 py-1.5 px-1 rounded-lg font-semibold transition-all ${
+                        isActive
+                          ? 'bg-neutral-800 text-indigo-400 shadow-sm'
+                          : 'text-neutral-400 hover:text-white hover:bg-neutral-850'
+                      }`}
+                    >
+                      <Icon className="w-3.5 h-3.5" />
+                      <span className="truncate">{tab.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
             </div>
           )}
 
@@ -3094,9 +3921,17 @@ export default function App() {
                 effects={effects}
                 background={canvasBg}
                 texts={texts}
+                selectedTextId={selectedTextId}
+                onSelectText={setSelectedTextId}
+                onUpdateText={handleUpdateText}
+                onDeleteText={handleDeleteText}
                 subtitles={subtitles}
                 subtitleStyle={subtitleStyle}
                 stickers={stickers}
+                selectedStickerId={selectedStickerId}
+                onSelectSticker={setSelectedStickerId}
+                onUpdateSticker={handleUpdateSticker}
+                onDeleteSticker={handleDeleteSticker}
                 videoLayers={videoLayers}
                 selectedVideoLayerId={selectedVideoLayerId}
                 onSelectVideoLayer={setSelectedVideoLayerId}
@@ -3118,6 +3953,12 @@ export default function App() {
                 }}
                 onOpenCommandPalette={() => setIsCommandPaletteOpen(true)}
                 onDuplicateZone={handleDuplicateZone}
+                onSeek={handleSeek}
+                gridType={preferences.gridType}
+                onChangeGridType={(g: CanvasGridType) => handleChangePreferences({ ...preferences, gridType: g })}
+                safeZone={preferences.safeZone}
+                onChangeSafeZone={(sz: SafeZonePlatform) => handleChangePreferences({ ...preferences, safeZone: sz })}
+                previewProxyScale={preferences.previewProxyScale}
                 videoWidth={videoMeta?.width || 1280}
                 videoHeight={videoMeta?.height || 720}
                 videoDuration={duration}
@@ -3218,19 +4059,31 @@ export default function App() {
               zones={zones}
               selectedZoneId={selectedZoneId}
               onSelectZone={setSelectedZoneId}
+              onUpdateZone={handleUpdateZone}
               texts={texts}
               selectedTextId={selectedTextId}
               onSelectText={setSelectedTextId}
+              onUpdateText={handleUpdateText}
               subtitles={subtitles}
               stickers={stickers}
               selectedStickerId={selectedStickerId}
               onSelectSticker={setSelectedStickerId}
+              onUpdateSticker={handleUpdateSticker}
               videoLayers={videoLayers}
               selectedVideoLayerId={selectedVideoLayerId}
               onSelectVideoLayer={setSelectedVideoLayerId}
+              onUpdateVideoLayer={handleUpdateVideoLayer}
               audioLayers={audioLayers}
               selectedAudioLayerId={selectedAudioLayerId}
               onSelectAudioLayer={setSelectedAudioLayerId}
+              onUpdateAudioLayer={handleUpdateAudioLayer}
+              markers={markers}
+              onAddMarker={handleAddMarker}
+              onDeleteMarker={handleDeleteMarker}
+              loopTrim={loopTrim}
+              onToggleLoopTrim={() => setLoopTrim((l) => !l)}
+              onRippleTrimLeft={handleRippleTrimLeft}
+              onRippleTrimRight={handleRippleTrimRight}
               onOpenLayersTab={() => {
                 setActiveTab('layers');
                 setMobileDrawerExpanded(true);
@@ -3260,7 +4113,7 @@ export default function App() {
                 className="pt-1.5 pb-1 px-3 flex items-center justify-between cursor-pointer border-b border-neutral-800/60 bg-neutral-900/60"
               >
                 <div className="flex items-center gap-2">
-                  <div className="w-2 h-2 rounded-full bg-indigo-500 animate-pulse" />
+                  <Sliders className="w-3.5 h-3.5 text-indigo-400" />
                   <span className="text-xs font-bold text-neutral-200 capitalize">
                     {studioMode === 'editor' ? activeTab : studioMode} Controls
                   </span>
@@ -3367,6 +4220,21 @@ export default function App() {
         }}
         progress={exportProgress}
         onCaptureSnapshot={handleCaptureSnapshot}
+        clipDuration={Math.max(1, (settings.trimEnd > settings.trimStart ? settings.trimEnd : duration) - settings.trimStart)}
+        markers={markers}
+      />
+
+      {/* PREFERENCES, THEMES & OFFLINE STORAGE MODAL */}
+      <SettingsModal
+        isOpen={isSettingsOpen}
+        onClose={() => setIsSettingsOpen(false)}
+        themeId={currentTheme}
+        onChangeTheme={handleChangeTheme}
+        preferences={preferences}
+        onChangePreferences={handleChangePreferences}
+        onExportProject={handleExportCurrentProject}
+        onImportProjectFile={handleImportProjectFromFile}
+        pwaInstall={pwaInstall}
       />
 
       {/* KEYBOARD SHORTCUTS MODAL */}

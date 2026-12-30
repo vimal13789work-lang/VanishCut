@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
-import { ExportConfig, ExportProgress } from '../types/editor';
+import { ExportConfig, ExportProgress, TimelineMarker } from '../types/editor';
+import { formatMarkersToChapters } from '../utils/projectPersistence';
 import {
   Download,
   X,
@@ -8,11 +9,12 @@ import {
   Loader2,
   Film,
   Sparkles,
-  VolumeX,
   Camera,
   Smartphone,
   Monitor,
-  Flame,
+  Share2,
+  Copy,
+  Check,
 } from 'lucide-react';
 
 interface ExportModalProps {
@@ -24,6 +26,8 @@ interface ExportModalProps {
   onCancelExport: () => void;
   progress: ExportProgress;
   onCaptureSnapshot?: () => void;
+  clipDuration?: number;
+  markers?: TimelineMarker[];
 }
 
 export const ExportModal: React.FC<ExportModalProps> = ({
@@ -35,7 +39,11 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   onCancelExport,
   progress,
   onCaptureSnapshot,
+  clipDuration = 10,
+  markers = [],
 }) => {
+  const [copiedChapters, setCopiedChapters] = useState(false);
+
   if (!isOpen) return null;
 
   const formatFileSize = (bytes?: number) => {
@@ -44,75 +52,73 @@ export const ExportModal: React.FC<ExportModalProps> = ({
     return `${mb.toFixed(2)} MB`;
   };
 
+  const estimatedMb = (() => {
+    if (config.format === 'gif') return Math.max(0.4, (clipDuration * (config.gifFps || 12) * 0.04)).toFixed(1);
+    const kbps =
+      config.quality === 'ultra' ? 14000 : config.quality === 'high' ? 8000 : config.quality === 'medium' ? 4500 : 2000;
+    return Math.max(0.3, ((kbps + 128) * clipDuration) / 8192).toFixed(1);
+  })();
+
   const handleApplyProfile = (profile: ExportConfig['profile']) => {
-    if (profile === 'tiktok_reels') {
-      onChangeConfig({
-        ...config,
-        profile: 'tiktok_reels',
-        format: 'mp4',
-        fps: 60,
-        quality: 'high',
-      });
+    if (profile === 'tiktok_reels' || profile === 'youtube_shorts') {
+      onChangeConfig({ ...config, profile, format: 'mp4', fps: 60, quality: 'high' });
     } else if (profile === 'youtube_landscape') {
-      onChangeConfig({
-        ...config,
-        profile: 'youtube_landscape',
-        format: 'mp4',
-        fps: 30,
-        quality: 'high',
-      });
-    } else if (profile === 'youtube_shorts') {
-      onChangeConfig({
-        ...config,
-        profile: 'youtube_shorts',
-        format: 'mp4',
-        fps: 60,
-        quality: 'high',
-      });
+      onChangeConfig({ ...config, profile: 'youtube_landscape', format: 'mp4', fps: 30, quality: 'high' });
     }
   };
 
+  const handleCopyChapters = () => {
+    const txt = formatMarkersToChapters(markers);
+    navigator.clipboard?.writeText(txt).then(() => {
+      setCopiedChapters(true);
+      setTimeout(() => setCopiedChapters(false), 1800);
+    });
+  };
+
+  const handleNativeShare = async () => {
+    if (!progress.downloadUrl || !navigator.share) return;
+    try {
+      const resp = await fetch(progress.downloadUrl);
+      const blob = await resp.blob();
+      const file = new File([blob], progress.downloadFilename || 'vanishcut_export.webm', { type: blob.type });
+      await navigator.share({ title: 'VanishCut Pro Render', files: [file] });
+    } catch {}
+  };
+
+  const isGifOutput = progress.downloadFilename?.toLowerCase().endsWith('.gif');
+
   return (
     <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-4">
-      <div className="bg-neutral-900 border border-neutral-800 rounded-2xl max-w-lg w-full p-6 shadow-2xl relative animate-fadeIn text-neutral-100">
-        {/* Header */}
+      <div className="bg-neutral-900 border border-neutral-800 rounded-2xl max-w-lg w-full p-6 shadow-2xl relative text-neutral-100 max-h-[92vh] overflow-y-auto">
         <div className="flex items-center justify-between border-b border-neutral-800 pb-4 mb-4">
           <div className="flex items-center gap-2.5">
             <div className="w-8 h-8 rounded-xl bg-indigo-600/20 border border-indigo-500/40 flex items-center justify-center text-indigo-400">
               <Film className="w-4 h-4" />
             </div>
             <div>
-              <h3 className="text-base font-bold text-white">Export Clean Video & Media</h3>
-              <p className="text-xs text-neutral-400">
-                Client-side browser rendering with watermarks erased
-              </p>
+              <h3 className="text-base font-bold text-white">Export Clean Video & GIF</h3>
+              <p className="text-xs text-neutral-400">100% offline browser rendering engine</p>
             </div>
           </div>
           {!progress.isExporting && (
-            <button
-              onClick={onClose}
-              className="p-1.5 text-neutral-400 hover:text-white rounded-lg hover:bg-neutral-800 transition-colors"
-            >
+            <button onClick={onClose} className="p-1.5 text-neutral-400 hover:text-white rounded-lg hover:bg-neutral-800">
               <X className="w-5 h-5" />
             </button>
           )}
         </div>
 
-        {/* Export In Progress Screen */}
         {progress.isExporting ? (
           <div className="flex flex-col items-center py-6 text-center">
             <div className="w-16 h-16 rounded-2xl bg-indigo-600/10 border border-indigo-500/30 flex items-center justify-center mb-4">
               <Loader2 className="w-8 h-8 text-indigo-400 animate-spin" />
             </div>
-
             <h4 className="text-base font-bold text-white mb-1">
-              Rendering Clean Video...
+              {config.format === 'gif' ? 'Encoding 256-Color Animated GIF...' : 'Rendering Clean Video...'}
             </h4>
             <p className="text-xs text-neutral-400 mb-6">
-              Processing patches, overlays, color grade and audio synchronization in browser.
+              Compositing watermark patches, PiP layers, FX & multi-track audio locally.
             </p>
 
-            {/* Progress Bar */}
             <div className="w-full bg-neutral-950 rounded-full h-3.5 border border-neutral-800 p-0.5 mb-3 overflow-hidden">
               <div
                 style={{ width: `${progress.progress}%` }}
@@ -121,64 +127,63 @@ export const ExportModal: React.FC<ExportModalProps> = ({
             </div>
 
             <div className="flex justify-between w-full text-xs font-mono-numbers text-neutral-400 mb-6 px-1">
-              <span>{progress.progress}% complete</span>
-              <span>
-                {progress.currentFrame} / {progress.totalFrames} frames
-              </span>
-              <span>ETA: ~{progress.etaSeconds}s</span>
+              <span>{progress.progress}%</span>
+              <span>{progress.currentFrame} / {progress.totalFrames} frames</span>
+              <span>ETA ~{progress.etaSeconds}s</span>
             </div>
 
             <button
               onClick={onCancelExport}
-              className="py-2 px-4 rounded-xl bg-neutral-800 hover:bg-neutral-700 text-neutral-300 text-xs font-medium transition-colors"
+              className="py-2 px-4 rounded-xl bg-neutral-800 hover:bg-neutral-700 text-neutral-300 text-xs font-medium"
             >
               Cancel Rendering
             </button>
           </div>
         ) : progress.downloadUrl ? (
-          /* Export Completed Screen */
           <div className="flex flex-col items-center py-4 text-center">
-            <div className="w-16 h-16 rounded-2xl bg-emerald-500/10 border border-emerald-500/30 flex items-center justify-center mb-4">
-              <CheckCircle className="w-8 h-8 text-emerald-400" />
+            <div className="w-14 h-14 rounded-2xl bg-emerald-500/10 border border-emerald-500/30 flex items-center justify-center mb-3">
+              <CheckCircle className="w-7 h-7 text-emerald-400" />
+            </div>
+            <h4 className="text-base font-bold text-white mb-1">Export Complete!</h4>
+            <p className="text-xs text-neutral-400 mb-4">Final size: {formatFileSize(progress.fileSizeBytes)}</p>
+
+            <div className="w-full max-h-48 rounded-xl overflow-hidden bg-black border border-neutral-800 mb-4 shadow-inner flex items-center justify-center">
+              {isGifOutput ? (
+                <img src={progress.downloadUrl} alt="Animated GIF Preview" className="max-h-48 object-contain" />
+              ) : (
+                <video src={progress.downloadUrl} controls autoPlay loop className="w-full h-full object-contain max-h-48" />
+              )}
             </div>
 
-            <h4 className="text-base font-bold text-white mb-1">
-              Export Complete & Verified!
-            </h4>
-            <p className="text-xs text-neutral-400 mb-4">
-              File size: {formatFileSize(progress.fileSizeBytes)}
-            </p>
-
-            {/* Preview player */}
-            <div className="w-full max-h-48 rounded-xl overflow-hidden bg-black border border-neutral-800 mb-5 shadow-inner">
-              <video
-                src={progress.downloadUrl}
-                controls
-                autoPlay
-                loop
-                className="w-full h-full object-contain max-h-48"
-              />
-            </div>
-
-            <div className="flex items-center gap-3 w-full">
+            <div className="flex flex-wrap items-center gap-2 w-full">
               <a
                 href={progress.downloadUrl}
                 download={progress.downloadFilename || 'edited_video.mp4'}
-                className="flex-1 py-3 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-sm flex items-center justify-center gap-2 shadow-lg shadow-indigo-950/50 transition-all hover:scale-[1.02]"
+                className="flex-1 py-2.5 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-xs flex items-center justify-center gap-2 shadow-lg"
               >
                 <Download className="w-4 h-4" />
-                Download Video ({progress.downloadFilename})
+                Download ({progress.downloadFilename})
               </a>
+
+              {typeof navigator !== 'undefined' && 'share' in navigator && (
+                <button
+                  onClick={handleNativeShare}
+                  className="py-2.5 px-3 rounded-xl bg-neutral-800 hover:bg-neutral-700 text-cyan-300 text-xs font-semibold flex items-center gap-1.5"
+                >
+                  <Share2 className="w-4 h-4" />
+                  Share
+                </button>
+              )}
+
               <button
                 onClick={onClose}
-                className="py-3 px-4 rounded-xl bg-neutral-800 hover:bg-neutral-700 text-neutral-200 text-sm font-medium transition-colors"
+                className="py-2.5 px-4 rounded-xl bg-neutral-800 hover:bg-neutral-700 text-neutral-200 text-xs font-medium"
               >
                 Done
               </button>
             </div>
           </div>
         ) : (
-          /* Configuration Screen */
           <div className="flex flex-col gap-3.5 text-sm">
             {progress.error && (
               <div className="bg-rose-950/40 border border-rose-800 p-3 rounded-xl flex items-center gap-2 text-rose-300 text-xs">
@@ -187,7 +192,6 @@ export const ExportModal: React.FC<ExportModalProps> = ({
               </div>
             )}
 
-            {/* Quick Presets (TikTok 9:16 vs YouTube 16:9) */}
             <div>
               <label className="text-xs font-semibold text-neutral-300 block mb-1.5 uppercase tracking-wide">
                 Target Platform Presets
@@ -195,31 +199,26 @@ export const ExportModal: React.FC<ExportModalProps> = ({
               <div className="grid grid-cols-2 gap-2">
                 <button
                   onClick={() => handleApplyProfile('tiktok_reels')}
-                  className={`py-2 px-2.5 rounded-xl border text-xs font-medium flex items-center gap-2 transition-all ${
-                    config.profile === 'tiktok_reels'
-                      ? 'bg-indigo-950/60 border-indigo-500 text-white font-semibold shadow'
-                      : 'bg-neutral-950 border-neutral-800 text-neutral-400 hover:text-white'
+                  className={`py-2 px-2.5 rounded-xl border text-xs font-medium flex items-center gap-2 ${
+                    config.profile === 'tiktok_reels' ? 'bg-indigo-950/60 border-indigo-500 text-white font-semibold' : 'bg-neutral-950 border-neutral-800 text-neutral-400 hover:text-white'
                   }`}
                 >
                   <Smartphone className="w-3.5 h-3.5 text-pink-400" />
-                  <span>TikTok / Reels (1080×1920)</span>
+                  <span>TikTok / Reels (9:16)</span>
                 </button>
 
                 <button
                   onClick={() => handleApplyProfile('youtube_landscape')}
-                  className={`py-2 px-2.5 rounded-xl border text-xs font-medium flex items-center gap-2 transition-all ${
-                    config.profile === 'youtube_landscape'
-                      ? 'bg-indigo-950/60 border-indigo-500 text-white font-semibold shadow'
-                      : 'bg-neutral-950 border-neutral-800 text-neutral-400 hover:text-white'
+                  className={`py-2 px-2.5 rounded-xl border text-xs font-medium flex items-center gap-2 ${
+                    config.profile === 'youtube_landscape' ? 'bg-indigo-950/60 border-indigo-500 text-white font-semibold' : 'bg-neutral-950 border-neutral-800 text-neutral-400 hover:text-white'
                   }`}
                 >
                   <Monitor className="w-3.5 h-3.5 text-cyan-400" />
-                  <span>YouTube / Cinema (1920×1080)</span>
+                  <span>YouTube 1080p (16:9)</span>
                 </button>
               </div>
             </div>
 
-            {/* Format Selector: MP4, WebM, GIF */}
             <div>
               <label className="text-xs font-semibold text-neutral-300 block mb-1.5 uppercase tracking-wide">
                 Export Format
@@ -232,13 +231,9 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                 ].map((fmt) => (
                   <button
                     key={fmt.id}
-                    onClick={() =>
-                      onChangeConfig({ ...config, format: fmt.id as ExportConfig['format'] })
-                    }
-                    className={`py-2 px-2 text-center rounded-xl border text-xs font-semibold transition-all ${
-                      config.format === fmt.id
-                        ? 'bg-indigo-600 border-indigo-500 text-white shadow'
-                        : 'bg-neutral-950 border-neutral-800 text-neutral-400 hover:text-white'
+                    onClick={() => onChangeConfig({ ...config, format: fmt.id as ExportConfig['format'] })}
+                    className={`py-2 px-2 text-center rounded-xl border text-xs font-semibold ${
+                      config.format === fmt.id ? 'bg-indigo-600 border-indigo-500 text-white shadow' : 'bg-neutral-950 border-neutral-800 text-neutral-400 hover:text-white'
                     }`}
                   >
                     {fmt.label}
@@ -247,101 +242,127 @@ export const ExportModal: React.FC<ExportModalProps> = ({
               </div>
             </div>
 
-            {/* Resolution Selector */}
-            {config.format !== 'gif' && (
+            {config.format !== 'gif' ? (
+              <>
+                <div>
+                  <label className="text-xs font-semibold text-neutral-300 block mb-1.5 uppercase tracking-wide">
+                    Resolution
+                  </label>
+                  <div className="grid grid-cols-5 gap-1">
+                    {(['original', '4k', '2k', '1080p', '720p'] as const).map((res) => (
+                      <button
+                        key={res}
+                        onClick={() => onChangeConfig({ ...config, resolution: res, profile: 'custom' })}
+                        className={`py-1.5 text-center rounded-lg border text-xs font-mono-numbers uppercase ${
+                          config.resolution === res ? 'bg-neutral-800 border-indigo-500 text-white font-bold' : 'bg-neutral-950 border-neutral-800 text-neutral-400 hover:text-white'
+                        }`}
+                      >
+                        {res}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2 text-xs">
+                  <div>
+                    <label className="text-neutral-400 block mb-1">FPS Frame Rate</label>
+                    <div className="grid grid-cols-3 gap-1">
+                      {([24, 30, 60] as const).map((fps) => (
+                        <button
+                          key={fps}
+                          onClick={() => onChangeConfig({ ...config, fps })}
+                          className={`py-1 rounded font-mono-numbers ${
+                            config.fps === fps ? 'bg-indigo-600 text-white font-bold' : 'bg-neutral-950 text-neutral-400 border border-neutral-800'
+                          }`}
+                        >
+                          {fps}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="text-neutral-400 block mb-1">Quality Bitrate</label>
+                    <select
+                      value={config.quality}
+                      onChange={(e) => onChangeConfig({ ...config, quality: e.target.value as ExportConfig['quality'] })}
+                      className="w-full bg-neutral-950 border border-neutral-800 rounded px-2 py-1.5 text-white"
+                    >
+                      <option value="ultra">Ultra (14 Mbps)</option>
+                      <option value="high">High (8 Mbps)</option>
+                      <option value="medium">Medium (4.5 Mbps)</option>
+                      <option value="low">Lite (2 Mbps)</option>
+                    </select>
+                  </div>
+                </div>
+              </>
+            ) : (
               <div>
-                <label className="text-xs font-semibold text-neutral-300 block mb-1.5 uppercase tracking-wide">
-                  Resolution
-                </label>
-                <div className="grid grid-cols-5 gap-1">
-                  {(['original', '4k', '2k', '1080p', '720p'] as const).map((res) => (
+                <label className="text-xs font-semibold text-neutral-300 block mb-1.5">GIF Frame Rate</label>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {([10, 15, 20] as const).map((gFps) => (
                     <button
-                      key={res}
-                      onClick={() => onChangeConfig({ ...config, resolution: res, profile: 'custom' })}
-                      className={`py-1.5 text-center rounded-lg border text-xs font-mono-numbers uppercase transition-all ${
-                        config.resolution === res
-                          ? 'bg-neutral-800 border-indigo-500 text-white font-bold'
-                          : 'bg-neutral-950 border-neutral-800 text-neutral-400 hover:text-white'
+                      key={gFps}
+                      onClick={() => onChangeConfig({ ...config, gifFps: gFps })}
+                      className={`py-1.5 rounded-lg text-xs font-mono border ${
+                        config.gifFps === gFps ? 'bg-indigo-600 border-indigo-400 text-white font-bold' : 'bg-neutral-950 border-neutral-800 text-neutral-400'
                       }`}
                     >
-                      {res}
+                      {gFps} FPS
                     </button>
                   ))}
                 </div>
               </div>
             )}
 
-            {/* Frame Rate & Bitrate */}
-            {config.format !== 'gif' && (
-              <div className="grid grid-cols-2 gap-2 text-xs">
-                <div>
-                  <label className="text-neutral-400 block mb-1">FPS Frame Rate</label>
-                  <div className="grid grid-cols-3 gap-1">
-                    {([24, 30, 60] as const).map((fps) => (
-                      <button
-                        key={fps}
-                        onClick={() => onChangeConfig({ ...config, fps })}
-                        className={`py-1 rounded font-mono-numbers transition-colors ${
-                          config.fps === fps
-                            ? 'bg-indigo-600 text-white font-bold'
-                            : 'bg-neutral-950 text-neutral-400 border border-neutral-800'
-                        }`}
-                      >
-                        {fps}
-                      </button>
-                    ))}
-                  </div>
-                </div>
+            {/* Mute Audio & Size Estimate */}
+            <div className="flex items-center justify-between text-xs bg-neutral-950 border border-neutral-800 p-2.5 rounded-xl">
+              <label className="flex items-center gap-2 cursor-pointer text-neutral-300">
+                <input
+                  type="checkbox"
+                  checked={config.removeAudio}
+                  onChange={(e) => onChangeConfig({ ...config, removeAudio: e.target.checked })}
+                  className="w-4 h-4 accent-indigo-500"
+                />
+                <span>Strip / Mute Audio Track</span>
+              </label>
+              <span className="font-mono text-cyan-300 font-semibold">Est. ~{estimatedMb} MB</span>
+            </div>
 
-                <div>
-                  <label className="text-neutral-400 block mb-1">Quality Bitrate</label>
-                  <select
-                    value={config.quality}
-                    onChange={(e) =>
-                      onChangeConfig({
-                        ...config,
-                        quality: e.target.value as ExportConfig['quality'],
-                      })
-                    }
-                    className="w-full bg-neutral-950 border border-neutral-800 rounded px-2 py-1.5 text-white"
-                  >
-                    <option value="ultra">Ultra (14 Mbps)</option>
-                    <option value="high">High (8 Mbps)</option>
-                    <option value="medium">Medium (4.5 Mbps)</option>
-                    <option value="low">Lite (2 Mbps)</option>
-                  </select>
-                </div>
-              </div>
-            )}
-
-            {/* Instant Snapshot Utility */}
-            {onCaptureSnapshot && (
-              <div className="bg-neutral-950 border border-neutral-800 p-2.5 rounded-xl flex items-center justify-between">
-                <div className="flex items-center gap-2 text-xs text-neutral-300">
-                  <Camera className="w-4 h-4 text-emerald-400" />
-                  <span>Download Clean Frame Snapshot (PNG)</span>
-                </div>
+            {/* Extra Utilities: Snapshot + YouTube Chapters */}
+            <div className="flex items-center gap-2">
+              {onCaptureSnapshot && (
                 <button
                   onClick={onCaptureSnapshot}
-                  className="py-1 px-3 bg-neutral-800 hover:bg-neutral-700 text-emerald-300 text-xs font-semibold rounded-lg transition-colors"
+                  className="flex-1 py-2 px-3 bg-neutral-950 hover:bg-neutral-800 border border-neutral-800 text-emerald-300 text-xs font-semibold rounded-xl flex items-center justify-center gap-1.5"
                 >
-                  Save PNG
+                  <Camera className="w-3.5 h-3.5" />
+                  Save PNG Frame
                 </button>
-              </div>
-            )}
+              )}
 
-            {/* Action CTAs */}
+              {markers.length > 0 && (
+                <button
+                  onClick={handleCopyChapters}
+                  className="flex-1 py-2 px-3 bg-neutral-950 hover:bg-neutral-800 border border-neutral-800 text-amber-300 text-xs font-semibold rounded-xl flex items-center justify-center gap-1.5"
+                >
+                  {copiedChapters ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                  {copiedChapters ? 'Copied Chapters!' : 'Copy YT Chapters'}
+                </button>
+              )}
+            </div>
+
             <div className="flex items-center gap-3 pt-3 border-t border-neutral-800 mt-1">
               <button
                 onClick={onStartExport}
-                className="flex-1 py-3 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 active:scale-[0.98] text-white font-semibold text-sm flex items-center justify-center gap-2 shadow-lg shadow-indigo-950/50 transition-all"
+                className="flex-1 py-3 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 active:scale-[0.98] text-white font-semibold text-sm flex items-center justify-center gap-2 shadow-lg"
               >
                 <Sparkles className="w-4 h-4" />
                 Start Rendering Export
               </button>
               <button
                 onClick={onClose}
-                className="py-3 px-4 rounded-xl bg-neutral-800 hover:bg-neutral-700 text-neutral-300 text-sm font-medium transition-colors"
+                className="py-3 px-4 rounded-xl bg-neutral-800 hover:bg-neutral-700 text-neutral-300 text-sm font-medium"
               >
                 Cancel
               </button>

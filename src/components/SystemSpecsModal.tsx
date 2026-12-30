@@ -1,6 +1,7 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { SystemSpecs, UserSystemOverride } from '../types/system';
 import { runCanvasBenchmark } from '../utils/systemDiagnostics';
+import { getStorageEstimateMb } from '../utils/projectPersistence';
 import {
   Cpu,
   HardDrive,
@@ -12,7 +13,6 @@ import {
   Sliders,
   Sparkles,
   RefreshCw,
-  Layers,
 } from 'lucide-react';
 
 interface SystemSpecsModalProps {
@@ -33,6 +33,13 @@ export const SystemSpecsModal: React.FC<SystemSpecsModalProps> = ({
   onUpdateOverride,
 }) => {
   const [isRunningBench, setIsRunningBench] = useState(false);
+  const [idbStorage, setIdbStorage] = useState<{ usedMb: number; quotaMb: number } | null>(null);
+
+  useEffect(() => {
+    if (isOpen) {
+      getStorageEstimateMb().then(setIdbStorage).catch(() => {});
+    }
+  }, [isOpen]);
 
   if (!isOpen || !specs) return null;
 
@@ -129,12 +136,12 @@ export const SystemSpecsModal: React.FC<SystemSpecsModalProps> = ({
           </div>
         </div>
 
-        {/* GPU Details */}
-        <div className="bg-neutral-950/70 border border-neutral-800 p-3 rounded-xl mb-4 text-xs">
-          <div className="flex items-center justify-between mb-1">
+        {/* GPU & Offline Storage Quota Details */}
+        <div className="bg-neutral-950/70 border border-neutral-800 p-3 rounded-xl mb-4 text-xs flex flex-col gap-2">
+          <div className="flex items-center justify-between">
             <span className="font-semibold text-neutral-300 flex items-center gap-1.5">
               <Monitor className="w-3.5 h-3.5 text-indigo-400" />
-              Graphics & Acceleration
+              Graphics & Offline Storage
             </span>
             <button
               onClick={handleRunBench}
@@ -146,6 +153,14 @@ export const SystemSpecsModal: React.FC<SystemSpecsModalProps> = ({
             </button>
           </div>
           <p className="text-neutral-400 truncate">{specs.gpuRenderer}</p>
+          {idbStorage && (
+            <div className="flex items-center justify-between pt-1.5 border-t border-neutral-800/70 text-[11px] font-mono-numbers">
+              <span className="text-neutral-400">IndexedDB Offline Draft Quota</span>
+              <span className="text-emerald-400 font-semibold">
+                {idbStorage.usedMb} MB used / {idbStorage.quotaMb} MB available
+              </span>
+            </div>
+          )}
         </div>
 
         {/* Codec Support Badges */}

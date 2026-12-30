@@ -1,15 +1,13 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { ActiveTaskProgress } from '../types/system';
+import { exportSplitSegmentsAsZip } from '../utils/multiVideoEngine';
 import {
   Download,
   X,
   CheckCircle,
-  AlertCircle,
   Loader2,
-  Clock,
-  Sparkles,
-  Layers,
   FileVideo,
+  Archive,
 } from 'lucide-react';
 
 interface ActivityProgressModalProps {
@@ -31,12 +29,29 @@ export const ActivityProgressModal: React.FC<ActivityProgressModalProps> = ({
   onClose,
   onCancel,
 }) => {
+  const [isZipping, setIsZipping] = useState(false);
+
   if (!progress) return null;
 
   const formatFileSize = (bytes?: number) => {
     if (!bytes) return 'N/A';
     const mb = bytes / (1024 * 1024);
     return `${mb.toFixed(2)} MB`;
+  };
+
+  const handleDownloadAllZip = async () => {
+    if (!progress.outputParts || progress.outputParts.length === 0) return;
+    try {
+      setIsZipping(true);
+      const { url, filename } = await exportSplitSegmentsAsZip(progress.outputParts);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1500);
+    } finally {
+      setIsZipping(false);
+    }
   };
 
   return (
@@ -154,9 +169,22 @@ export const ActivityProgressModal: React.FC<ActivityProgressModalProps> = ({
             {/* If Split Output (Multiple Parts) */}
             {progress.outputParts && progress.outputParts.length > 0 && (
               <div className="w-full flex flex-col gap-2.5 mb-4">
-                <span className="text-xs font-semibold text-neutral-300 block text-left uppercase tracking-wide">
-                  Ready to Download ({progress.outputParts.length} parts)
-                </span>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-neutral-300 uppercase tracking-wide">
+                    Ready to Download ({progress.outputParts.length} parts)
+                  </span>
+
+                  {progress.outputParts.length > 1 && (
+                    <button
+                      onClick={handleDownloadAllZip}
+                      disabled={isZipping}
+                      className="py-1.5 px-3 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-60 text-white text-xs font-bold flex items-center gap-1.5 shadow transition-colors"
+                    >
+                      {isZipping ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Archive className="w-3.5 h-3.5" />}
+                      {isZipping ? 'Zipping...' : 'Download All (.ZIP)'}
+                    </button>
+                  )}
+                </div>
 
                 <div className="flex flex-col gap-1.5 max-h-52 overflow-y-auto pr-1 custom-scrollbar">
                   {progress.outputParts.map((part, idx) => (

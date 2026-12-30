@@ -126,7 +126,7 @@ export const CompressResizePanel: React.FC<CompressResizePanelProps> = ({
       {/* Comparison Preview Card */}
       <div className="bg-neutral-950/80 border border-neutral-800 rounded-xl p-3 flex items-center justify-between text-xs">
         <div>
-          <span className="text-neutral-500 block text-[11px]">Current Size:</span>
+          <span className="text-neutral-500 block text-[11px]">Current Size ({videoWidth}×{videoHeight}):</span>
           <span className="font-mono-numbers font-bold text-neutral-300">
             {estimatedOriginalMb.toFixed(1)} MB
           </span>
@@ -139,6 +139,18 @@ export const CompressResizePanel: React.FC<CompressResizePanelProps> = ({
           </span>
         </div>
       </div>
+
+      {calculatedBitrateKbps < 500 && targetRes !== '480p' && (
+        <div className="bg-amber-950/40 border border-amber-500/40 rounded-xl p-2.5 text-[11px] text-amber-200 flex items-center justify-between gap-2">
+          <span>Low bitrate ({calculatedBitrateKbps} kbps) looks sharper at 480p SD.</span>
+          <button
+            onClick={() => setTargetRes('480p')}
+            className="px-2 py-1 rounded bg-amber-600 hover:bg-amber-500 text-white font-semibold shrink-0"
+          >
+            Switch 480p
+          </button>
+        </div>
+      )}
 
       {/* Action CTA */}
       <button

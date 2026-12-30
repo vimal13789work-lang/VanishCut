@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="vcBg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0f172a" />
+      <stop offset="50%" stop-color="#1e1b4b" />
+      <stop offset="100%" stop-color="#083344" />
+    </linearGradient>
+    <linearGradient id="vcAccent" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#6366f1" />
+      <stop offset="55%" stop-color="#8b5cf6" />
+      <stop offset="100%" stop-color="#22d3ee" />
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#vcBg)" />
+  <rect x="64" y="64" width="384" height="384" rx="88" fill="none" stroke="url(#vcAccent)" stroke-width="18" opacity="0.45" />
+  <path d="M132 152 L212 360 L256 360 L340 152 L292 152 L234 306 L180 152 Z" fill="url(#vcAccent)" />
+  <path d="M312 184 L388 152 L364 228 Z" fill="#22d3ee" />
+  <rect x="292" y="278" width="94" height="72" rx="18" fill="none" stroke="#a5b4fc" stroke-width="16" stroke-dasharray="18 12" />
+</svg>
